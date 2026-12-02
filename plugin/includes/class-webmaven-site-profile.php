@@ -368,7 +368,10 @@ final class WebMaven_Site_Profile {
             return false;
         }
         $text = trim(preg_replace('/\s+/', ' ', wp_strip_all_tags($content)));
-        // WordPress's own widget headings, in the site's language.
+        // WordPress's own widget headings, in the site's language: translate()
+        // with WordPress's own 'default' text domain on purpose, as these are
+        // WordPress's strings, not this plugin's, and only WordPress's own
+        // translation matches what it wrote on a site in another language.
         $headings = function_exists('translate') ? [translate('Recent Posts', 'default'), translate('Recent Comments', 'default'), translate('Archives', 'default'), translate('Categories', 'default')] : ['Recent Posts', 'Recent Comments', 'Archives', 'Categories']; // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own widget headings are recognised by WordPress's own translation of them, which a translation of ours would not match
         return $text === '' || in_array($text, $headings, true) || in_array($text, ['Recent Posts', 'Recent Comments', 'Archives', 'Categories'], true);
     }

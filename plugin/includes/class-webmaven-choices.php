@@ -7,8 +7,8 @@
  * for a yes or a no to each (ChoicesQuestion), and Settings, What your site
  * shares, changes them any time.
  *
- * A choice the owner never made is off, unless another plugin gives it a
- * default (webmaven_choice_default).
+ * A choice the owner never made is off: nothing turns one on but the
+ * owner's own answer.
  */
 
 if (!defined('ABSPATH')) {
@@ -19,13 +19,10 @@ final class WebMaven_Choices {
 
     const KEYS = ['analytics_enabled', 'contact_sync_enabled', 'badge_enabled'];
 
-    /** The owner's choice, or the default when they never made one. */
+    /** The owner's choice: off when they never made one. */
     public static function on(string $key): bool {
         $settings = function_exists('get_option') ? get_option('webmaven_wp_settings', []) : [];
-        if (is_array($settings) && array_key_exists($key, $settings)) {
-            return (bool) $settings[$key];
-        }
-        return function_exists('apply_filters') && (bool) apply_filters('webmaven_choice_default', false, $key);
+        return is_array($settings) && array_key_exists($key, $settings) && (bool) $settings[$key];
     }
 
     /** Every choice, as the app shows it. */

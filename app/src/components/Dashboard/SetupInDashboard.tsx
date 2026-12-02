@@ -52,7 +52,7 @@ function capitalize(s: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
 
-/** WPMaven Agent is not on this site (WEBMAVEN_WP_DATA.hasAgent false): WPMaven from WordPress.org alone. */
+/** WPMaven Agent is not on this site (WEBMAVEN_WP_DATA.hasAgent false, from the account's site state): WPMaven from WordPress.org alone. */
 export function agentMissing(): boolean {
   return typeof window !== 'undefined' && (window as any).WEBMAVEN_WP_DATA?.hasAgent === false;
 }

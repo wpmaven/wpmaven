@@ -6,15 +6,15 @@
  * authorization code server to server: POST /webmaven_wp/v1/activate (the
  * first link of a business) and POST /webmaven_wp/v1/oauth/callback (a
  * relink, often with rotated credentials). Whoever knows the client secret
- * signs the webhooks this site runs as its administrator, so these two routes
- * decide who controls the site.
+ * signs the webhooks this site runs (as WPMaven's own account), so these two
+ * routes decide who controls the site.
  *
  * A site that holds no credentials yet (the plugin installed and not
  * connected, or signed out from WP-admin) must not take just any push whose
  * credentials exchange their code with the API: any WPMaven account could
  * then link somebody else's site to itself (register that site's address, or
  * replay the push its own site received), and its secret would sign webhooks
- * that run as the site's administrator. A Contributor must not be able to do
+ * that change the site. A Contributor must not be able to do
  * the same from WP-admin by signing in to their own account.
  *
  * So a push is accepted when one of these holds:
@@ -74,6 +74,19 @@ class WebMaven_Link_Guard {
     }
 
     public static function handle_start() {
+        // Without OpenSSL the keys WPMaven sends back could not be kept
+        // safe: say so now, before anything is created or handed out.
+        $refusal = self::encryption_refusal();
+        if ($refusal !== null) {
+            return $refusal;
+        }
+        // The administrator connecting the site creates WPMaven's own account
+        // here, the one WPMaven's changes run as (WebMaven_Service_Account),
+        // or allows it again when it was removed. A call from the service
+        // never does.
+        if (class_exists('WebMaven_Service_Account')) {
+            WebMaven_Service_Account::create();
+        }
         $body = [
             'success' => true,
             'linkToken' => self::mint(),
@@ -93,6 +106,24 @@ class WebMaven_Link_Guard {
             }
         }
         $response = new \WP_REST_Response($body, 200);
+        $response->header('Cache-Control', 'no-store, private');
+        return $response;
+    }
+
+    /**
+     * The answer for a site whose PHP cannot encrypt the connection's keys
+     * (no OpenSSL), or null when it can. Every step that starts or finishes
+     * a link refuses with it.
+     */
+    public static function encryption_refusal() {
+        if (WebMaven_WP_Error_Handler::encryption_available()) {
+            return null;
+        }
+        $response = new \WP_REST_Response([
+            'success' => false,
+            'code' => WebMaven_WP_Error_Handler::ENCRYPTION_MISSING_CODE,
+            'error' => WebMaven_WP_Error_Handler::ENCRYPTION_MISSING,
+        ], 500);
         $response->header('Cache-Control', 'no-store, private');
         return $response;
     }

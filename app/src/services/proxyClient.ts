@@ -148,6 +148,8 @@ export const proxy = {
 export const pluginRest = {
   get: <T = unknown>(path: string, query?: ProxyQuery) =>
     request<T>({ method: 'GET', path, query, local: true }),
+  post: <T = unknown>(path: string, body?: unknown) =>
+    request<T>({ method: 'POST', path, body: body ?? {}, local: true }),
   put: <T = unknown>(path: string, body?: unknown) =>
     request<T>({ method: 'PUT', path, body: body ?? {}, local: true }),
 };

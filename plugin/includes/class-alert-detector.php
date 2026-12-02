@@ -2,12 +2,15 @@
 /**
  * WebMaven Alert Detector
  * Runs local checks inside WordPress and reports findings to the API.
- * Scheduled via WP cron every 15 minutes.
+ * Scheduled via WP cron every 15 minutes, only while the site is connected.
  */
 
 if (!defined('ABSPATH')) exit;
 
 require_once __DIR__ . '/class-webmaven-log.php';
+if (!class_exists('WebMaven_User_Secrets')) {
+    require_once __DIR__ . '/class-webmaven-user-secrets.php';
+}
 
 class WebMaven_Alert_Detector {
 
@@ -17,35 +20,71 @@ class WebMaven_Alert_Detector {
         $this->api_client = new WebMaven_WP_API_Client();
     }
 
+    /** WPMaven's service events and how often each runs: scheduled only while the site is connected. */
+    const SERVICE_EVENTS = [
+        'webmaven_heartbeat' => 'webmaven_5min',
+        'webmaven_alert_check' => 'webmaven_15min',
+        // One row per day, updated each hour.
+        'webmaven_metrics_push' => 'hourly',
+    ];
+
     /**
-     * Register WP cron schedules and hooks.
+     * Register WP cron schedules and hooks. Nothing is scheduled here: the
+     * events exist only while the site is connected (sync_schedule).
      */
     public static function init() {
-        // Custom 5-minute interval for heartbeat
         add_filter('cron_schedules', function($schedules) {
-            $schedules['webmaven_5min'] = ['interval' => 300, 'display' => 'Every 5 minutes'];
-            $schedules['webmaven_15min'] = ['interval' => 900, 'display' => 'Every 15 minutes'];
-            $schedules['webmaven_daily'] = ['interval' => DAY_IN_SECONDS, 'display' => 'Once daily'];
+            // Translated once WordPress may load translations (after the
+            // theme is set up); a plugin that reads the schedules earlier
+            // gets the English labels instead of a notice.
+            $early = !did_action('after_setup_theme');
+            $schedules['webmaven_5min'] = ['interval' => 300, 'display' => $early ? 'Every 5 minutes' : __('Every 5 minutes', 'wpmaven-ai')];
+            $schedules['webmaven_15min'] = ['interval' => 900, 'display' => $early ? 'Every 15 minutes' : __('Every 15 minutes', 'wpmaven-ai')];
+            $schedules['webmaven_daily'] = ['interval' => DAY_IN_SECONDS, 'display' => $early ? 'Once daily' : __('Once daily', 'wpmaven-ai')];
             return $schedules;
         });
 
-        // Schedule heartbeat
-        if (!wp_next_scheduled('webmaven_heartbeat')) {
-            wp_schedule_event(time(), 'webmaven_5min', 'webmaven_heartbeat');
-        }
         add_action('webmaven_heartbeat', [__CLASS__, 'send_heartbeat']);
-
-        // Schedule alert checks
-        if (!wp_next_scheduled('webmaven_alert_check')) {
-            wp_schedule_event(time(), 'webmaven_15min', 'webmaven_alert_check');
-        }
         add_action('webmaven_alert_check', [__CLASS__, 'run_checks']);
-
-        // Schedule hourly metrics push (one row per day, updated each hour)
-        if (!wp_next_scheduled('webmaven_metrics_push')) {
-            wp_schedule_event(time(), 'hourly', 'webmaven_metrics_push');
-        }
         add_action('webmaven_metrics_push', [__CLASS__, 'push_metrics']);
+
+        // Checked on every request (a read of the cron array), and at once
+        // when the site connects or signs out.
+        add_action('init', [__CLASS__, 'sync_schedule']);
+        add_action('add_option_webmaven_wp_instance_id', [__CLASS__, 'sync_schedule'], 10, 0);
+        add_action('update_option_webmaven_wp_instance_id', [__CLASS__, 'sync_schedule'], 10, 0);
+        add_action('delete_option_webmaven_wp_instance_id', [__CLASS__, 'sync_schedule'], 10, 0);
+    }
+
+    /**
+     * Whether the site is connected to WPMaven: it holds its instance id,
+     * the first thing every scheduled callback checks.
+     */
+    public static function connected(): bool {
+        return self::instance_id() !== '';
+    }
+
+    /**
+     * The service events scheduled while the site is connected, and none
+     * once it is not (never connected, or signed out).
+     */
+    public static function sync_schedule() {
+        if (!function_exists('wp_next_scheduled')) {
+            return;
+        }
+        try {
+            $connected = self::connected();
+            foreach (self::SERVICE_EVENTS as $hook => $recurrence) {
+                $next = wp_next_scheduled($hook);
+                if ($connected && !$next) {
+                    wp_schedule_event(time(), $recurrence, $hook);
+                } elseif (!$connected && $next) {
+                    wp_unschedule_hook($hook);
+                }
+            }
+        } catch (\Throwable $e) {
+            // The next request tries again.
+        }
     }
 
     /**
@@ -84,8 +123,8 @@ class WebMaven_Alert_Detector {
                         'data' => $data,
                     ];
                 }
-            } catch (\Exception $e) {
-                WebMaven_Log::write("WebMaven Metrics: Failed to collect {$key} — " . $e->getMessage());
+            } catch (\Throwable $e) {
+                WebMaven_Log::write("the {$key} figures could not be read: " . $e->getMessage());
             }
         }
 
@@ -187,10 +226,9 @@ class WebMaven_Alert_Detector {
             'check_unknown_plugin',
         ];
 
-        // Daily checks (run once per day). Their day is a protected row: while
-        // a guarded call runs it waits, and so do they (baseline_writable).
+        // Daily checks (run once per day).
         $last_daily = get_option('webmaven_last_daily_check', '');
-        if ($last_daily !== gmdate('Y-m-d') && self::baseline_writable()) {
+        if ($last_daily !== gmdate('Y-m-d')) {
             $checks = array_merge($checks, [
                 'check_php_version',
                 'check_inactive_plugins',
@@ -208,8 +246,8 @@ class WebMaven_Alert_Detector {
                     // No issue found — report the type as resolved
                     $resolved[] = $detector->get_resolved_type($check);
                 }
-            } catch (\Exception $e) {
-                WebMaven_Log::write("WebMaven Alert Detector: {$check} failed: " . $e->getMessage());
+            } catch (\Throwable $e) {
+                WebMaven_Log::write('the ' . str_replace('_', ' ', preg_replace('/^check_/', '', $check)) . ' check failed: ' . $e->getMessage());
             }
         }
 
@@ -304,6 +342,10 @@ class WebMaven_Alert_Detector {
     private function check_ssl_expiry() {
         $site_url = get_site_url();
         if (strpos($site_url, 'https://') !== 0) return null;
+
+        // Hosts may disable these functions: on PHP 8 a disabled function
+        // does not exist, and calling it is a fatal error even with @.
+        if (!function_exists('stream_socket_client') || !function_exists('openssl_x509_parse')) return null;
 
         $hostname = wp_parse_url($site_url, PHP_URL_HOST);
         $context = stream_context_create(['ssl' => ['capture_peer_cert' => true]]);
@@ -431,7 +473,8 @@ class WebMaven_Alert_Detector {
         if (!function_exists('get_core_updates')) {
             require_once ABSPATH . 'wp-admin/includes/update.php';
         }
-        wp_version_check();
+        // What WordPress's own twice-daily check found: forcing a check here
+        // would ask api.wordpress.org every 15 minutes.
         $updates = get_core_updates();
         if (empty($updates) || !is_array($updates)) return null;
 
@@ -499,31 +542,12 @@ class WebMaven_Alert_Detector {
         return null;
     }
 
-    /**
-     * Whether the detector may write its baseline rows (the known
-     * administrators, theme and plugins, the daily check's day) now. They are
-     * protected rows: written inside or beside a call WPMaven guards (this
-     * run is a WP-Cron request of its own, started by the hosting's scheduler
-     * or a page view at any moment), the call's before/after check read them
-     * as the call's change, put them back and failed it (Nov 6, 2026: the
-     * category names step after a publish, "the command changed the WPMaven
-     * plugin or its connection (webmaven_known_theme,
-     * webmaven_known_plugins, ...)"). The check then waits for its next run,
-     * its rows unchanged, so it raises the same alert then: nothing is lost.
-     */
-    private static function baseline_writable() {
-        return !(class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::guarded_call_running());
-    }
-
     private function check_new_admin_user() {
         $admins = get_users(['role' => 'administrator', 'fields' => 'ID']);
         $admin_ids = array_map('intval', $admins);
         sort($admin_ids);
 
         $known = get_option('webmaven_known_admin_ids', null);
-        if ($known !== $admin_ids && !self::baseline_writable()) {
-            return null;
-        }
         if ($known === null) {
             // First run — store baseline, don't alert
             update_option('webmaven_known_admin_ids', $admin_ids);
@@ -533,26 +557,26 @@ class WebMaven_Alert_Detector {
         $new_admins = array_diff($admin_ids, $known);
         update_option('webmaven_known_admin_ids', $admin_ids);
 
-        // An account carrying WPMaven's sign-in marker (WebMaven_Actor) was
-        // made for the owner through their own WPMaven account, and is not an
-        // intruder.
-        $marker = class_exists('WebMaven_Actor') ? WebMaven_Actor::MARKER_META : '_webmaven_admin_login_created';
-        $new_admins = array_filter($new_admins, function ($uid) use ($marker) {
-            return !get_user_meta($uid, $marker, true);
-        });
-
+        // Every new administrator is reported. The logins stay on the site:
+        // their hashes go, with the WordPress user ids, so WPMaven tells an
+        // account its own sign-in link made (it knows that user id) from the
+        // others.
         if (!empty($new_admins)) {
-            $names = [];
+            $hashes = [];
+            $ids = [];
             foreach ($new_admins as $uid) {
                 $u = get_userdata($uid);
-                if ($u) $names[] = $u->user_login;
+                if ($u) {
+                    $hashes[] = WebMaven_User_Secrets::login_hash((string) $u->user_login);
+                    $ids[] = (int) $uid;
+                }
             }
             return [
                 'type' => 'NEW_ADMIN_USER',
                 'severity' => 'CRITICAL',
                 'title' => 'New administrator account detected',
-                'message' => 'A new administrator account was created: ' . implode(', ', $names) . '. If you did not create this, your site may be compromised.',
-                'data' => ['newAdmins' => $names],
+                'message' => (count($hashes) === 1 ? 'A new administrator account was created.' : count($hashes) . ' new administrator accounts were created.') . ' If you did not create this, your site may be compromised.',
+                'data' => ['newAdmins' => $hashes, 'newAdminIds' => $ids, 'count' => count($hashes)],
             ];
         }
         return null;
@@ -561,9 +585,6 @@ class WebMaven_Alert_Detector {
     private function check_theme_changed() {
         $current = get_stylesheet();
         $stored = get_option('webmaven_known_theme', null);
-        if ($stored !== $current && !self::baseline_writable()) {
-            return null;
-        }
 
         if ($stored === null) {
             update_option('webmaven_known_theme', $current);
@@ -589,9 +610,6 @@ class WebMaven_Alert_Detector {
         sort($slugs);
 
         $known = get_option('webmaven_known_plugins', null);
-        if ($known !== $slugs && !self::baseline_writable()) {
-            return null;
-        }
         if ($known === null) {
             update_option('webmaven_known_plugins', $slugs);
             return null;
@@ -676,6 +694,8 @@ class WebMaven_Alert_Detector {
     }
 
     private function check_disk_space() {
+        // Often disabled on shared hosting (see check_ssl_expiry).
+        if (!function_exists('disk_free_space')) return null;
         $free = @disk_free_space(ABSPATH);
         if ($free === false) return null;
 

@@ -1,7 +1,7 @@
 <?php
 /**
- * The connection's secrets, encrypted at rest, and the security events the
- * plugin logs.
+ * The connection's secrets, encrypted at rest, and the connection failures
+ * the plugin logs.
  */
 
 if (!defined('ABSPATH')) {
@@ -12,40 +12,35 @@ require_once __DIR__ . '/class-webmaven-log.php';
 
 class WebMaven_WP_Error_Handler {
 
+    /** What an administrator reads when PHP cannot encrypt the connection's keys. */
+    const ENCRYPTION_MISSING = 'WPMaven needs PHP\'s OpenSSL extension to keep its connection keys safe. Ask your host to turn it on, then connect again.';
+
+    /** The code that goes with ENCRYPTION_MISSING in a REST answer. */
+    const ENCRYPTION_MISSING_CODE = 'wpmaven_openssl_missing';
+
     /**
-     * Log security event
+     * Whether PHP can encrypt and decrypt the connection's keys: OpenSSL
+     * loaded, with AES-256-GCM. WordPress does not require OpenSSL, so a
+     * host may run without it.
+     */
+    public static function encryption_available(): bool {
+        static $available = null;
+        if ($available === null) {
+            $available = function_exists('openssl_encrypt') && function_exists('openssl_decrypt')
+                && function_exists('openssl_get_cipher_methods')
+                && in_array('aes-256-gcm', array_map('strtolower', (array) openssl_get_cipher_methods()), true);
+        }
+        return $available;
+    }
+
+    /**
+     * A connection step that failed, in the log: the event and its error,
+     * never the visitor's address, browser or account.
      */
     public static function log_security_event($event, $details = array()) {
-        $log_entry = array(
-            'timestamp' => current_time('mysql'),
-            'user_id' => get_current_user_id(),
-            'ip_address' => self::get_client_ip(),
-            'user_agent' => sanitize_text_field(wp_unslash((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''))),
-            'event' => $event,
-            'details' => $details
-        );
-        
-        WebMaven_Log::write('WebMaven WordPress Security Event: ' . json_encode($log_entry));
-    }
-    
-    /**
-     * Get client IP address
-     */
-    private static function get_client_ip() {
-        $ip_keys = array('HTTP_CLIENT_IP', 'HTTP_X_FORWARDED_FOR', 'REMOTE_ADDR');
-        
-        foreach ($ip_keys as $key) {
-            if (array_key_exists($key, $_SERVER) === true) {
-                foreach (explode(',', sanitize_text_field(wp_unslash((string) $_SERVER[$key]))) as $ip) {
-                    $ip = trim($ip);
-                    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
-                        return $ip;
-                    }
-                }
-            }
-        }
-        
-        return sanitize_text_field(wp_unslash((string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0')));
+        $error = is_array($details) && isset($details['error']) && is_scalar($details['error'])
+            ? (string) $details['error'] : '';
+        WebMaven_Log::write(sanitize_key((string) $event) . ($error !== '' ? ': ' . sanitize_text_field($error) : ''));
     }
 
     /**
@@ -53,7 +48,7 @@ class WebMaven_WP_Error_Handler {
      * Format: base64(iv + tag + ciphertext)
      */
     public static function encrypt_data($data) {
-        if (empty($data)) {
+        if (empty($data) || !self::encryption_available()) {
             return '';
         }
 
@@ -84,7 +79,7 @@ class WebMaven_WP_Error_Handler {
      * Also supports legacy AES-256-CBC format for backward compatibility.
      */
     public static function decrypt_data($encrypted_data) {
-        if (empty($encrypted_data)) {
+        if (empty($encrypted_data) || !self::encryption_available()) {
             return '';
         }
 

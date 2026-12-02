@@ -30,15 +30,17 @@
 import { getLanguage, localized } from '@yotako/webmaven-ui';
 
 export const SAVE_CARD_COPY_EN = {
-  /** The card's title, while the business builds and once it is finished. */
+  /** The card's title: while the business builds, once it is finished, and while the style step makes its styles. */
   title: {
     building: 'Save your business while it builds',
     ready: 'Save your business',
+    styles: 'Save your business while we design your styles',
   },
   /** Under the title. */
   line: {
     building: "Free account, no card. We email you the link when it's ready, so you can close this page.",
     ready: 'No card needed. Your business, products, and plan are saved to your account.',
+    styles: 'Free account, no card. We email you when your styles are ready, so you can close this page.',
   },
   /** The email way, beside Continue with Google. */
   useMyEmail: 'Use my email instead',
@@ -58,6 +60,9 @@ export const SAVE_CARD_COPY_EN = {
   savedTitle: 'Saved to your account',
   savedLineTo: (email: string) => `We'll email ${email} when your business is ready. You can close this message.`,
   savedLine: "We'll email you when your business is ready. You can close this message.",
+  /** Saved while the style step makes the styles (moment 'styles'): under the title, as while it builds. */
+  savedStylesLineTo: (email: string) => `We'll email ${email} when your styles are ready. You can close this message.`,
+  savedStylesLine: "We'll email you when your styles are ready. You can close this message.",
   /** Signed in, and the business not saved to the account yet. */
   notSaved: 'You are signed in, but your business is not saved to your account yet. Try again.',
   tryAgain: 'Try again',

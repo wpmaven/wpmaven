@@ -43,13 +43,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['store_settings_read'] = ['WebMaven_Cap_Store_Settings', 'read'];
-    $handlers['store_settings_change'] = ['WebMaven_Cap_Store_Settings', 'change'];
-    $handlers['store_shipping_zone_save'] = ['WebMaven_Cap_Store_Settings', 'save_zone'];
-    $handlers['store_shipping_zone_delete'] = ['WebMaven_Cap_Store_Settings', 'delete_zone'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
 
 final class WebMaven_Cap_Store_Settings {
 
@@ -71,6 +65,9 @@ final class WebMaven_Cap_Store_Settings {
         'email_from_name' => ['woocommerce_email_from_name', 'Email sender name'],
         'email_from_address' => ['woocommerce_email_from_address', 'Email sender address'],
     ];
+
+    /** The emails WooCommerce sends the store's owner about orders: a call never turns them off. */
+    const OWNER_EMAILS = ['new_order', 'cancelled_order', 'failed_order'];
 
     /** Country and state share one WooCommerce option, "US:CA". */
     const COUNTRY_OPTION = 'woocommerce_default_country';
@@ -195,6 +192,9 @@ final class WebMaven_Cap_Store_Settings {
         if (!self::woocommerce_active()) {
             return self::fail('Nothing was changed: WooCommerce is not active on this site.', 'woocommerce_inactive');
         }
+        if ($refused = self::not_allowed('change the store\'s settings')) {
+            return $refused;
+        }
         $changes = isset($params['changes']) && is_array($params['changes']) ? $params['changes'] : null;
         if (!$changes) {
             return self::fail('Nothing was changed: no setting was given.', 'invalid_input');
@@ -222,6 +222,9 @@ final class WebMaven_Cap_Store_Settings {
                 if (isset($op['email'])) {
                     $op['email']->update_option('enabled', $op['value']);
                 } else {
+                    // One of the store's named settings (plan_changes reads
+                    // each from the Store settings list, never another option),
+                    // written as WooCommerce's settings screen writes it.
                     do_action('woocommerce_update_option', ['id' => $op['option']]); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WooCommerce's own action, fired as its settings screen fires it after a save
                     update_option($op['option'], $op['value']);
                 }
@@ -323,6 +326,10 @@ final class WebMaven_Cap_Store_Settings {
                         $problems[] = 'the email "' . $id . '" must be true (on) or false (off)';
                         continue;
                     }
+                    if ($flag === 'no' && in_array((string) $id, self::OWNER_EMAILS, true)) {
+                        $problems[] = 'the email "' . $id . '" tells the store\'s owner about an order and stays on: turn it off in WooCommerce yourself';
+                        continue;
+                    }
                     $ops[] = ['setting' => 'emails.' . $id, 'label' => 'Email: ' . wp_strip_all_tags((string) $known[$id]->get_title()), 'email' => $known[$id], 'value' => $flag];
                 }
             }
@@ -346,7 +353,7 @@ final class WebMaven_Cap_Store_Settings {
                 return is_string($value) && self::mb_len($value) === 1 && !preg_match('/[\p{L}\p{N}]/u', $value)
                     ? $value : ['problem' => 'the decimal separator must be one symbol, like "." or ","'];
             case 'decimals':
-                return (is_int($value) || (is_string($value) && ctype_digit($value))) && (int) $value >= 0 && (int) $value <= 4
+                return (is_int($value) || (is_string($value) && preg_match('/^[0-9]+$/D', (string) $value) === 1)) && (int) $value >= 0 && (int) $value <= 4
                     ? (string) (int) $value : ['problem' => 'the number of decimals must be a whole number from 0 to 4'];
             case 'taxes_enabled':
             case 'prices_include_tax':
@@ -411,6 +418,9 @@ final class WebMaven_Cap_Store_Settings {
     public static function save_zone($params = [], $step_id = null) {
         if (!self::woocommerce_active()) {
             return self::fail('Nothing was changed: WooCommerce is not active on this site.', 'woocommerce_inactive');
+        }
+        if ($refused = self::not_allowed('change the store\'s shipping')) {
+            return $refused;
         }
         $problems = [];
         $creating = !isset($params['zone_id']) || $params['zone_id'] === null || $params['zone_id'] === '';
@@ -589,6 +599,9 @@ final class WebMaven_Cap_Store_Settings {
         if (!self::woocommerce_active()) {
             return self::fail('Nothing was changed: WooCommerce is not active on this site.', 'woocommerce_inactive');
         }
+        if ($refused = self::not_allowed('change the store\'s shipping')) {
+            return $refused;
+        }
         $id = isset($params['zone_id']) && is_numeric($params['zone_id']) ? (int) $params['zone_id'] : -1;
         if ($id === 0) {
             return self::fail('Nothing was changed: the zone for locations not covered by other zones cannot be deleted.', 'invalid_input');
@@ -736,6 +749,8 @@ final class WebMaven_Cap_Store_Settings {
             foreach ($m['settings'] as $k => $v) {
                 $settings[$k] = $v;
             }
+            // The method's own settings option, as WooCommerce names it
+            // (woocommerce_<method>_<instance>_settings): its shipping costs.
             $key = $method->get_instance_option_key();
             update_option($key, apply_filters('woocommerce_shipping_' . $method->id . '_instance_settings_values', $settings, $method), 'yes'); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WooCommerce's own filter, applied as its shipping settings screen applies it
             $stored = get_option($key, []);
@@ -746,13 +761,15 @@ final class WebMaven_Cap_Store_Settings {
             }
         }
         if ($m['enabled'] !== null) {
-            global $wpdb;
-            $wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WooCommerce's own write when its settings screen switches a shipping method on or off (it has no function for it); its action and a read back follow; a write, and nothing caches these rows
-                $wpdb->prefix . 'woocommerce_shipping_zone_methods',
-                ['is_enabled' => $m['enabled'] ? 1 : 0],
-                ['instance_id' => absint($instance_id)]
-            );
-            do_action('woocommerce_shipping_zone_method_status_toggled', $instance_id, $method->id, $zone->get_id(), $m['enabled']); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WooCommerce's own action, fired as its shipping settings screen fires it
+            // Through WooCommerce's own REST API for a zone's method, which
+            // checks its own permission, writes the change and fires its action.
+            $request = new WP_REST_Request('PUT', '/wc/v3/shipping/zones/' . (int) $zone->get_id() . '/methods/' . absint($instance_id));
+            $request->set_param('enabled', (bool) $m['enabled']);
+            $response = rest_do_request($request);
+            if ($response->is_error()) {
+                $error = $response->as_error();
+                return "method $instance_id was not turned " . ($m['enabled'] ? 'on' : 'off') . ': ' . wp_strip_all_tags($error->get_error_message());
+            }
             $check = WC_Shipping_Zones::get_zone((int) $zone->get_id());
             $now = null;
             foreach ($check ? (array) $check->get_shipping_methods(false) : [] as $x) {
@@ -848,6 +865,17 @@ final class WebMaven_Cap_Store_Settings {
 
     private static function mb_len($s) {
         return function_exists('mb_strlen') ? mb_strlen($s, 'UTF-8') : strlen($s);
+    }
+
+    /**
+     * A refusal when WPMaven's account may not change the store's settings:
+     * WooCommerce's settings screens ask manage_woocommerce. null when it may.
+     */
+    private static function not_allowed(string $what) {
+        if (!function_exists('current_user_can') || current_user_can('manage_woocommerce')) {
+            return null;
+        }
+        return self::fail('Nothing was changed: WPMaven\'s account may not ' . $what . ' on this site (WooCommerce asks for the manage_woocommerce capability, which its role does not have).', WebMaven_Remote_Caps::NOT_ALLOWED);
     }
 
     private static function fail($error, $code, array $extra = []) {

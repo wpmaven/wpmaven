@@ -42,7 +42,7 @@
  * the section they followed (class-webmaven-designed-blocks.php). Dates are WordPress's own GMT
  * values ('Y-m-d H:i:s'). Failures THROW an Exception whose message is
  * "CODE: sentence": the API reads ^([A-Z_]+):\s*(.*)$ and may show the
- * sentence to the owner. Registered through the filter, so the
+ * sentence to the owner. Listed in WebMaven_Capabilities, so the
  * execute_command bridge (webhook_<name>) cannot reach these.
  */
 
@@ -50,21 +50,9 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-require_once dirname(__DIR__) . '/class-webmaven-designed-blocks.php';
+require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['wm_page_update'] = ['WebMaven_Cap_Edit_Operations', 'page_update'];
-    $handlers['wm_page_create'] = ['WebMaven_Cap_Edit_Operations', 'page_create'];
-    $handlers['wm_media_get'] = ['WebMaven_Cap_Edit_Operations', 'media_get'];
-    $handlers['wm_site_identity'] = ['WebMaven_Cap_Edit_Operations', 'site_identity'];
-    $handlers['wm_fingerprints'] = ['WebMaven_Cap_Edit_Operations', 'fingerprints'];
-    $handlers['wm_menu_get'] = ['WebMaven_Cap_Edit_Operations', 'menu_get'];
-    $handlers['wm_menu_set'] = ['WebMaven_Cap_Edit_Operations', 'menu_set'];
-    $handlers['wm_ledger_probe'] = ['WebMaven_Cap_Edit_Operations', 'ledger_probe'];
-    $handlers['wm_preview_stage'] = ['WebMaven_Cap_Edit_Operations', 'preview_stage'];
-    $handlers['wm_preview_discard'] = ['WebMaven_Cap_Edit_Operations', 'preview_discard'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-designed-blocks.php';
 
 final class WebMaven_Cap_Edit_Operations {
 
@@ -112,6 +100,7 @@ final class WebMaven_Cap_Edit_Operations {
         if (!$post || $post->post_type !== 'page' || $post->post_status === 'trash') {
             throw self::error('NOT_FOUND', 'Page ' . $post_id . ' was not found.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
+        WebMaven_Remote_Caps::check('edit_post', 'change the page "' . self::title_of($post) . '"', $post_id);
         $content = $params['content'] ?? null;
         if (!is_string($content) || trim($content) === '') {
             throw self::error('VALIDATION', 'The new content of the page is missing.');
@@ -238,9 +227,17 @@ final class WebMaven_Cap_Edit_Operations {
 
         // A site in several languages (an add-on answers): the language of the
         // page ('' for the main language): its own version, at the same address word.
-        $lang = (string) apply_filters('webmaven_post_language', '', $params);
+        $lang = WebMaven_WordPress_Commands::post_language($params);
         $commands = self::commands();
         $existing = self::edit_page_for($wm_page, $lang);
+        if ($existing) {
+            WebMaven_Remote_Caps::check('edit_post', 'change the page "' . self::title_of($existing) . '"', (int) $existing->ID);
+            if ($status === 'publish' && (string) $existing->post_status !== 'publish') {
+                WebMaven_Remote_Caps::check('publish_post', 'publish the page "' . self::title_of($existing) . '"', (int) $existing->ID);
+            }
+        } else {
+            WebMaven_Remote_Caps::check($status === 'publish' ? 'publish_pages' : 'edit_pages', ($status === 'publish' ? 'publish' : 'add') . ' a page');
+        }
         if ($existing) {
             $post_id = (int) $existing->ID;
             $anchors = null;
@@ -257,23 +254,31 @@ final class WebMaven_Cap_Edit_Operations {
                 $move['post_parent'] = $parent;
             }
             if ($move) {
-                $moved = wp_update_post(wp_slash(['ID' => $post_id] + $move), true);
+                // A status or a parent: the stored content stays as it is (WebMaven_Content_Gate).
+                $moved = WebMaven_Content_Gate::save(function () use ($post_id, $move) {
+                    return wp_update_post(wp_slash(['ID' => $post_id] + $move), true);
+                });
                 if (is_wp_error($moved) || !$moved) {
                     throw self::error('WRITE_FAILED', 'The page "' . self::plain($title) . '" was saved but its status or the page it goes under could not be set.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
                 }
             }
         } else {
-            list($clean, $scripts) = $commands->sanitize_page_content($content);
+            // The inline scripts sanitize_page_content takes out are dropped:
+            // this edition runs no script a call sends.
+            list($clean) = $commands->sanitize_page_content($content);
             do_action('webmaven_post_save_start', $lang);
             try {
-                $created = wp_insert_post(wp_slash([
-                    'post_type' => 'page',
-                    'post_status' => $status,
-                    'post_title' => $title,
-                    'post_name' => $slug,
-                    'post_content' => $clean,
-                    'post_parent' => $parent ?? 0,
-                ]), true);
+                // The content is cleaned (sanitize_page_content), the title is text.
+                $created = WebMaven_Content_Gate::save(function () use ($status, $title, $slug, $clean, $parent) {
+                    return wp_insert_post(wp_slash([
+                        'post_type' => 'page',
+                        'post_status' => $status,
+                        'post_title' => $title,
+                        'post_name' => $slug,
+                        'post_content' => $clean,
+                        'post_parent' => $parent ?? 0,
+                    ]), true);
+                });
             } finally {
                 do_action('webmaven_post_save_end');
             }
@@ -288,10 +293,6 @@ final class WebMaven_Cap_Edit_Operations {
             update_post_meta($post_id, '_webmaven_fullhtml', 1);
             WebMaven_AI_Marking::mark_post($post_id);
             update_post_meta($post_id, self::EDIT_PAGE_META, 1);
-            if (!empty($scripts)) {
-                // The inline scripts taken out, for webmaven_page_scripts (this edition keeps none).
-                do_action('webmaven_page_scripts', $post_id, $scripts);
-            }
         }
         // The planned page this is, so the theme finds its styles (as create_page writes it).
         update_post_meta($post_id, '_webmaven_page', $wm_page);
@@ -341,9 +342,29 @@ final class WebMaven_Cap_Edit_Operations {
             'orderby' => 'ID',
             'order' => 'ASC',
         ];
-        $args = (array) apply_filters('webmaven_edit_page_query_args', $args, $lang);
+        // The add-on may only narrow the query (to the page of one language):
+        // the type, the statuses, WPMaven's own marks and the count stay, and
+        // the page found must still be the one WPMaven made for this planned page.
+        $more = apply_filters('webmaven_edit_page_query_args', $args, $lang);
+        if (is_array($more)) {
+            $extra = [];
+            foreach (is_array($more['meta_query'] ?? null) ? $more['meta_query'] : [] as $key => $clause) {
+                if (is_array($clause) && !in_array($clause, $args['meta_query'], true)) {
+                    $extra[] = $clause;
+                }
+            }
+            $args = array_merge($more, $args);
+            // Its own clauses only, never its relation: every clause must hold (WordPress's default AND).
+            $args['meta_query'] = array_merge($args['meta_query'], $extra); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- WPMaven's two marks, and a language where an add-on narrows to one
+            unset($args['fields']);
+        }
         $found = get_posts($args);
-        return $found ? $found[0] : null;
+        $page = $found ? $found[0] : null;
+        if (!is_object($page) || !isset($page->ID, $page->post_type, $page->post_status) || $page->post_type !== 'page' || !in_array((string) $page->post_status, self::LIVE_STATUSES, true)
+            || (string) get_post_meta($page->ID, '_webmaven_page', true) !== $wm_page || (string) get_post_meta($page->ID, self::EDIT_PAGE_META, true) !== '1') {
+            return null;
+        }
+        return $page;
     }
 
     // ── wm_media_get ────────────────────────────────────────────────────────
@@ -409,6 +430,8 @@ final class WebMaven_Cap_Edit_Operations {
      */
     public static function site_identity($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        // The logo and the icon are the site's look (the Customizer's site identity).
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s logo or icon');
         $set = [];
         foreach (['custom_logo', 'site_icon'] as $key) {
             if (!array_key_exists($key, $params) || $params[$key] === null) {
@@ -741,6 +764,7 @@ final class WebMaven_Cap_Edit_Operations {
     // ── wm_menu_set ─────────────────────────────────────────────────────────
 
     public static function menu_set($params = [], $step_id = null) {
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s menus');
         $location = is_string($params['location'] ?? null) ? sanitize_text_field($params['location']) : '';
         $registered = (array) get_registered_nav_menus();
         if ($location === '' || !isset($registered[$location])) {
@@ -979,7 +1003,11 @@ final class WebMaven_Cap_Edit_Operations {
             'menu-item-xfn' => $current ? (string) ($current->xfn ?? '') : '',
             'menu-item-status' => 'publish',
         ];
-        $id = wp_update_nav_menu_item($menu_id, $current ? (int) $current->ID : 0, wp_slash($args));
+        // The label is text, the link an address or an id; an item's other
+        // stored fields (its description, its title attribute) stay as they are.
+        $id = WebMaven_Content_Gate::save(function () use ($menu_id, $current, $args) {
+            return wp_update_nav_menu_item($menu_id, $current ? (int) $current->ID : 0, wp_slash($args));
+        });
         if (is_wp_error($id) || (int) $id <= 0) {
             throw self::error('WRITE_FAILED', 'The menu item "' . self::plain($node['label']) . '" could not be saved.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
@@ -1210,8 +1238,9 @@ final class WebMaven_Cap_Edit_Operations {
 
     /** No visitor sees the old page from a page cache (nor its other languages' versions, where an add-on lists them: they share its address word and its design). */
     private static function purge_post_caches(int $post_id) {
-        foreach ((array) apply_filters('webmaven_related_post_ids', [], $post_id) as $other) {
-            if ((int) $other !== $post_id) {
+        $related = apply_filters('webmaven_related_post_ids', [], $post_id);
+        foreach (array_slice(is_array($related) ? $related : [], 0, 50) as $other) {
+            if (is_numeric($other) && (int) $other > 0 && (int) $other !== $post_id) {
                 self::purge_one((int) $other);
             }
         }

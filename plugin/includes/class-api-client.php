@@ -27,6 +27,13 @@ class WebMaven_WP_API_Client {
     private $extra_headers = array();
 
     /**
+     * Reads that need nobody's identity, sent with the site's token alone and
+     * never with the signed-in user's claim: the plan (read for the menu,
+     * the footer link and the settings screen).
+     */
+    const CLAIMLESS_READS = array('/sites/me/plan');
+
+    /**
      * Send this header with every request of this object, e.g. the WordPress
      * user an edit came from (X-WPMaven-WP-User, recorded by the API, never
      * trusted). Never Authorization or Content-Type. Returns $this.
@@ -40,19 +47,13 @@ class WebMaven_WP_API_Client {
     }
 
     public function __construct() {
-        WebMaven_Log::write('=== WebMaven WordPress: API Client constructor called ===');
-        
         $stored_api_url = get_option('webmaven_wp_api_url');
         $fallback_url = WEBMAVEN_WP_API_BASE_URL;
-        
-        WebMaven_Log::write('WebMaven WordPress: Stored API URL from database: ' . ($stored_api_url ?: 'NOT_SET'));
-        WebMaven_Log::write('WebMaven WordPress: Fallback API URL constant: ' . $fallback_url);
-        
+
         $this->api_base_url = $stored_api_url ?: $fallback_url;
-        
+
         // Ensure the stored URL matches the current constant (auto-update if different)
         if ($stored_api_url && $stored_api_url !== $fallback_url) {
-            WebMaven_Log::write('WebMaven WordPress: Stored API URL differs from constant, updating database');
             update_option('webmaven_wp_api_url', $fallback_url);
             $this->api_base_url = $fallback_url;
         }
@@ -65,14 +66,6 @@ class WebMaven_WP_API_Client {
         $this->refresh_token = $encrypted_refresh ?
             WebMaven_WP_Error_Handler::decrypt_data($encrypted_refresh) : null;
 
-        // Only log token status in debug mode, never log actual tokens
-        if (defined('WP_DEBUG') && WP_DEBUG && defined('WEBMAVEN_DEBUG') && WEBMAVEN_DEBUG) {
-            WebMaven_Log::write('WebMaven WordPress: Access token status: ' . ($this->access_token ? 'present' : 'absent'));
-            WebMaven_Log::write('WebMaven WordPress: Refresh token status: ' . ($this->refresh_token ? 'present' : 'absent'));
-        }
-        
-        WebMaven_Log::write('WebMaven WordPress: API Client initialized with base URL: ' . $this->api_base_url);
-        
         // Decrypt stored credentials
         $encrypted_client_id = get_option('webmaven_wp_client_id');
         $encrypted_client_secret = get_option('webmaven_wp_client_secret');
@@ -107,18 +100,9 @@ class WebMaven_WP_API_Client {
             $url .= '?' . http_build_query($query_params);
         }
 
-        // The request URL and the request/response payloads can carry customer
-        // PII (emails, chat, billing) and credentials, so they never reach the
-        // PHP error log on production: a caller must pass $log_payload=true AND
-        // the site must define WP_DEBUG and WEBMAVEN_DEBUG. WebMaven_Log::write() ignores
-        // WP_DEBUG by itself, so without this gate these wrote PII to the log.
-        $debug_log = defined('WP_DEBUG') && WP_DEBUG && defined('WEBMAVEN_DEBUG') && WEBMAVEN_DEBUG;
-        if ($debug_log) {
-            WebMaven_Log::write('WebMaven WordPress API Client: Making ' . $method . ' request to: ' . $url);
-        }
-        if ($data && $log_payload && $debug_log) {
-            WebMaven_Log::write('WebMaven WordPress API Client: Request data: ' . json_encode($data));
-        }
+        // The request URL and the request and response payloads can carry
+        // customer data (emails, chat, billing) and credentials: none of them
+        // is ever written to the log. $log_payload stays for older callers.
 
         $headers = array(
             'Authorization' => 'Bearer ' . $this->access_token,
@@ -132,9 +116,6 @@ class WebMaven_WP_API_Client {
         if (in_array($method, array('POST', 'PUT', 'PATCH'))) {
             $headers['Content-Type'] = 'application/json';
         }
-
-        // Never any part of the token in the log (1.2.9): presence only.
-        WebMaven_Log::write('WebMaven WordPress API Client: Authorization header: ' . ($this->access_token ? 'present' : 'absent'));
 
         // Determine timeout: use provided value, or longer timeout for AI/onboarding endpoints
         if ($timeout === null) {
@@ -157,17 +138,19 @@ class WebMaven_WP_API_Client {
             // Always send a body for POST/PUT/PATCH to avoid "empty body" errors
             // when Content-Type is application/json
             $args['body'] = json_encode($data ?? new \stdClass());
-            if ($log_payload && $debug_log) {
-                WebMaven_Log::write('WebMaven WordPress API Client: Request body: ' . $args['body']);
-            }
         }
 
-        $claim = $this->attach_actor_claim($url, $args, $method);
+        $claim = ($method === 'GET' && in_array($endpoint, self::CLAIMLESS_READS, true)) ? null : $this->attach_actor_claim($url, $args, $method);
 
         $response = wp_remote_request($url, $args);
+        if ($claim !== null && !is_wp_error($response)) {
+            // The login the API takes this user for, for the screens.
+            WebMaven_Actor::remember_login($response);
+        }
         
         if (is_wp_error($response)) {
-            WebMaven_Log::write('WebMaven WordPress API Client: WP Error: ' . $response->get_error_message());
+            // Repeats on every scheduled call while the service is down: one line an hour.
+            WebMaven_Log::throttled('unreachable', 3600, "WPMaven's service could not be reached: " . $response->get_error_message());
             $this->last_response_code = 0; // 0 = network error / unreachable
             $this->last_response_body = '';
             return array('success' => false, 'error' => $response->get_error_message());
@@ -179,11 +162,7 @@ class WebMaven_WP_API_Client {
         $this->last_response_body = (string) $body;
         $decoded_body = json_decode($body, true);
 
-        WebMaven_Log::write('WebMaven WordPress API Client: Response status: ' . $status_code);
-        if ($log_payload && $debug_log) {
-            WebMaven_Log::write('WebMaven WordPress API Client: Response body: ' . $body);
-        }
-        
+
         // A 401 refreshes the token only when the token itself failed (1.2.9).
         // A route that does not take a site token also answers 401 ("Authentication
         // failed"): a new token changes nothing there, and every refresh rotates
@@ -422,12 +401,10 @@ class WebMaven_WP_API_Client {
         // Another request may have refreshed since this object read the
         // tokens: use its new tokens instead of rotating them again (1.2.9).
         if ($this->reload_tokens()) {
-            WebMaven_Log::write('WebMaven WordPress: Token refresh skipped - newer tokens already stored');
             return true;
         }
 
         if (empty($this->client_id) || empty($this->client_secret) || empty($this->refresh_token)) {
-            WebMaven_Log::write('WebMaven WordPress: refresh_access_token - missing credentials');
             return false;
         }
 
@@ -435,7 +412,6 @@ class WebMaven_WP_API_Client {
         // rotates both tokens, so two parallel refreshes kill each other's
         // result. A request that finds the lock taken does not refresh.
         if (get_transient(self::REFRESH_LOCK)) {
-            WebMaven_Log::write('WebMaven WordPress: Token refresh skipped - another refresh is running');
             return false;
         }
         set_transient(self::REFRESH_LOCK, 1, 45); // longer than the 30 s refresh call
@@ -531,8 +507,6 @@ class WebMaven_WP_API_Client {
     const CONNECTION_REJECTIONS = 'webmaven_wp_connection_rejections';
 
     private function do_refresh_access_token() {
-        WebMaven_Log::write('WebMaven WordPress: Attempting token refresh');
-
         $response = wp_remote_post($this->api_base_url . '/oauth/token', array(
             'headers' => array(
                 'Content-Type' => 'application/json',
@@ -547,7 +521,7 @@ class WebMaven_WP_API_Client {
         ));
 
         if (is_wp_error($response)) {
-            WebMaven_Log::write('WebMaven WordPress: Token refresh WP error: ' . $response->get_error_message());
+            WebMaven_Log::throttled('unreachable', 3600, "WPMaven's service could not be reached: " . $response->get_error_message());
             $this->last_response_code = 0;
             return false;
         }
@@ -556,8 +530,6 @@ class WebMaven_WP_API_Client {
         $this->last_response_code = $status_code;
         $body = wp_remote_retrieve_body($response);
         $data = json_decode($body, true);
-
-        WebMaven_Log::write('WebMaven WordPress: Token refresh response status: ' . $status_code);
 
         // Check if tokens are in the response directly or nested in a 'data' object
         // API returns: { success: true, data: { access_token, refresh_token, ... } }
@@ -569,14 +541,17 @@ class WebMaven_WP_API_Client {
         if (isset($tokens['access_token']) && isset($tokens['refresh_token'])) {
             // SECURITY: Store tokens encrypted
             $this->store_tokens($tokens['access_token'], $tokens['refresh_token']);
-            WebMaven_Log::write('WebMaven WordPress: Token refresh successful');
             return true;
         }
 
         if ($status_code === 400 || $status_code === 401) {
-            update_option(self::REFRESH_REJECTIONS, (int) get_option(self::REFRESH_REJECTIONS, 0) + 1, false);
+            $rejections = (int) get_option(self::REFRESH_REJECTIONS, 0) + 1;
+            update_option(self::REFRESH_REJECTIONS, $rejections, false);
+            // The first refusal in a row only: the next ones say the same.
+            if ($rejections === 1) {
+                WebMaven_Log::write('the connection to WPMaven could not be renewed (HTTP ' . (int) $status_code . '). Reconnect from the WPMaven screen if this keeps happening.');
+            }
         }
-        WebMaven_Log::write('WebMaven WordPress: Token refresh failed - invalid response format');
         return false;
     }
 
@@ -698,7 +673,6 @@ class WebMaven_WP_API_Client {
      * List all conversations
      */
     public function list_conversations($page = 1, $limit = 10, $client_type = null, $editor_kind = null) {
-        WebMaven_Log::write("WebMaven_WP_API_Client: list_conversations called with page=$page, limit=$limit, clientType=" . ($client_type ?: 'null'));
         $params = ['page' => $page, 'limit' => $limit];
         if ($client_type) {
             $params['clientType'] = $client_type;
@@ -885,7 +859,7 @@ class WebMaven_WP_API_Client {
             );
         }
 
-        // Log the full error for debugging
+        // The API's reason goes back to the browser with its status.
         $error_msg = 'Failed to get SSE ticket';
         if (isset($response['error'])) {
             $error_msg = $response['error'];
@@ -894,7 +868,6 @@ class WebMaven_WP_API_Client {
         } elseif (isset($response['data']) && is_string($response['data'])) {
             $error_msg = $response['data'];
         }
-        WebMaven_Log::write('WebMaven API Client: SSE ticket error: ' . $error_msg);
 
         // The API's status travels with the error (1.2.9): it used to be lost,
         // so every refusal reached the browser as a 500.

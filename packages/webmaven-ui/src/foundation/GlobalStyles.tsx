@@ -5,12 +5,6 @@ export const APP_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Gabarito:
 
 const css = `
 
-/* ── Reset ──────────────────────────────────────────────────────────────── */
-*, *::before, *::after {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-}
 
 /* ── Dark theme (default) ───────────────────────────────────────────────── */
 :root {
@@ -154,22 +148,9 @@ const css = `
   --warning: #D69B3F; --warning-soft: #261E10;
 }
 
-/* ── Body ───────────────────────────────────────────────────────────────── */
-body {
-  font-family: var(--font-ui);
-  background: var(--bg);
-  color: var(--text);
-  min-height: 100vh;
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
-  transition: background 0.4s ease, color 0.4s ease;
-}
-
 /* The display face is for titles and card hooks only — never controls or
-   body copy — and digits that line up in columns actually line up. */
+   body copy. */
 .wm-display { font-family: var(--font-display); font-weight: 400; }
-code, kbd, samp, pre { font-family: var(--font-mono); }
-.wm-num, .tabular { font-variant-numeric: tabular-nums; }
 
 /* ── Decorative blob colors ─────────────────────────────────────────────── */
 /* The background washes behind the content (Blobs). Each var is a single
@@ -199,6 +180,64 @@ code, kbd, samp, pre { font-family: var(--font-mono); }
 
 `;
 
+/**
+ * The rules that style the page itself: the reset, the body's face and
+ * colours, the code faces, digits that line up in columns. On a page of its
+ * own the app owns the whole document. Inside a host page (a WordPress
+ * plugin's screen in wp-admin) the host gives a scope, a selector for its own
+ * container, and these rules reach that container and nothing around it, so
+ * the host's menus and footer keep their own look. :where() keeps the scoped
+ * rules as weak as the unscoped ones.
+ */
+function pageRules(scope?: string | null): string {
+  const root = typeof scope === 'string' ? scope.replace(/[{}<>;@\\]/g, '').trim() : '';
+  if (!root) {
+    return `
+/* ── Reset ──────────────────────────────────────────────────────────────── */
+*, *::before, *::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* ── Body ───────────────────────────────────────────────────────────────── */
+body {
+  font-family: var(--font-ui);
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.4s ease, color 0.4s ease;
+}
+
+code, kbd, samp, pre { font-family: var(--font-mono); }
+.wm-num, .tabular { font-variant-numeric: tabular-nums; }
+`;
+  }
+  const s = `:where(${root})`;
+  return `
+/* ── Reset, within the host's container ─────────────────────────────────── */
+${s}, ${s} *, ${s} *::before, ${s} *::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* ── The container takes the body's place ───────────────────────────────── */
+${s} {
+  font-family: var(--font-ui);
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.4s ease, color 0.4s ease;
+}
+
+${s} :is(code, kbd, samp, pre) { font-family: var(--font-mono); }
+.wm-num, ${s} .tabular { font-variant-numeric: tabular-nums; }
+`;
+}
+
 
 export interface GlobalStylesProps {
   /**
@@ -207,9 +246,17 @@ export interface GlobalStylesProps {
    * Google Fonts (APP_FONTS_URL) when left out.
    */
   fontsHref?: string | null;
+  /**
+   * The host's own container (a CSS selector, such as a WordPress plugin's
+   * `.webmaven-app-container`): the reset, the body's face and colours and the
+   * code faces then style that container and what is inside it, never the
+   * page around it. Left out, they style the whole page, as the app's own
+   * pages want.
+   */
+  scope?: string | null;
 }
 
-export const GlobalStyles: React.FC<GlobalStylesProps> = ({ fontsHref = APP_FONTS_URL }) => {
+export const GlobalStyles: React.FC<GlobalStylesProps> = ({ fontsHref = APP_FONTS_URL, scope = null }) => {
   const fonts = fontsHref ? `@import url('${fontsHref.replace(/['\\]/g, '')}');\n` : '';
-  return <style dangerouslySetInnerHTML={{ __html: fonts + css }} />;
+  return <style dangerouslySetInnerHTML={{ __html: fonts + pageRules(scope) + css }} />;
 };

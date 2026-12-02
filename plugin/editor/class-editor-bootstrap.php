@@ -82,10 +82,12 @@ class WebMaven_Editor_Bootstrap {
      * The toolbar's mark in the toolbar icons' own colours: a mask filled with
      * the colour WordPress gives every .ab-icon:before (grey at rest, blue on
      * hover and focus, the admin colour scheme's where one is set), dropped
-     * 2px like theirs so it sits centred on the label.
+     * 2px like theirs so it sits centred on the label. Added only when the
+     * toolbar shows the button: the user and the account's state are known
+     * by admin_bar_init.
      */
     public static function admin_bar_style(): void {
-        if (!class_exists('WebMaven_Brand') || !WebMaven_Brand::is_wpmaven()) {
+        if (!class_exists('WebMaven_Brand') || !WebMaven_Brand::is_wpmaven() || self::admin_bar_node() === null) {
             return;
         }
         $mask = 'url("' . WebMaven_Brand::mark_data_uri() . '") center/17px 17px no-repeat';
@@ -103,8 +105,9 @@ class WebMaven_Editor_Bootstrap {
             return null;
         }
         $title = WebMaven_Site_State::feature('editorAI')
-            ? self::admin_bar_icon() . ' AI Edit Mode'
-            : esc_html(sprintf('Edit with %s', class_exists('WebMaven_Brand') ? WebMaven_Brand::name() : 'WPMaven'));
+            ? self::admin_bar_icon() . ' ' . esc_html__('AI Edit Mode', 'wpmaven-ai')
+            /* translators: %s: the name of the service, WPMaven or a partner's brand */
+            : esc_html(sprintf(__('Edit with %s', 'wpmaven-ai'), class_exists('WebMaven_Brand') ? WebMaven_Brand::name() : 'WPMaven'));
         return [
             'id'    => 'webmaven-ai-edit',
             'title' => $title,

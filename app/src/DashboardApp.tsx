@@ -19,11 +19,17 @@ import { AuthProvider } from './contexts';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ThemeProvider as WMUIThemeProvider } from '@yotako/webmaven-ui';
 
-// The kit's fonts option (fontsHref, kit 0.11.1 from source): typed here until
-// the plugin installs a kit release that declares it.
+// The kit's fonts option (fontsHref, kit 0.11.1 from source) and its scope
+// (kit 0.15.0): typed here until the plugin installs a kit release that
+// declares them.
 const KitThemeProvider = WMUIThemeProvider as React.ComponentType<
-  React.ComponentProps<typeof WMUIThemeProvider> & { fontsHref?: string | null }
+  React.ComponentProps<typeof WMUIThemeProvider> & { fontsHref?: string | null; scope?: string | null }
 >;
+
+// The app's own container in wp-admin (WebMaven_Admin draws it): the kit's
+// page-wide rules (its reset, the body's face and colours, the code faces)
+// style it and what is inside it, never WordPress's menu, bar or footer.
+const KIT_SCOPE = '.webmaven-app-container';
 
 // Use webmaven-ui's ThemeProvider only to inject GlobalStyles + GooeyFilters.
 // The plugin's own ThemeContext manages the actual dark/light state.
@@ -37,7 +43,7 @@ import './styles/pages.css';
 function DashboardApp() {
   return (
     <ThemeProvider>
-      <KitThemeProvider storageKey="webmaven-theme" fontsHref={window.WEBMAVEN_WP_DATA?.fontsHref}>
+      <KitThemeProvider storageKey="webmaven-theme" fontsHref={window.WEBMAVEN_WP_DATA?.fontsHref} scope={KIT_SCOPE}>
         <AuthProvider>
           {/* The chat keeps its own state (the kit's useCoCeoChat, one per channel). */}
           <AuthGate>

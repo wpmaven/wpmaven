@@ -9,8 +9,13 @@ if (!defined('ABSPATH')) exit;
 
 require_once __DIR__ . '/class-webmaven-log.php';
 require_once __DIR__ . '/class-webmaven-option-allowlist.php';
+require_once __DIR__ . '/class-webmaven-content-gate.php';
+if (!class_exists('WebMaven_User_Secrets')) {
+    require_once __DIR__ . '/class-webmaven-user-secrets.php';
+}
 
 require_once __DIR__ . '/class-webmaven-hosting.php';
+require_once __DIR__ . '/class-webmaven-language-tag.php';
 
 class WebMaven_WordPress_Commands {
 
@@ -25,12 +30,18 @@ class WebMaven_WordPress_Commands {
      */
     const RAW_OPTION_KEYS = ['webmaven_posts_tpl', 'webmaven_posts_imgs'];
 
+    /** The input types a designed form uses (designed_allowed_html): never a password or a file. */
+    const DESIGNED_INPUT_TYPES = [
+        'text', 'email', 'tel', 'url', 'number', 'date', 'time', 'datetime-local', 'month', 'week',
+        'search', 'checkbox', 'radio', 'range', 'color', 'hidden', 'submit', 'button', 'reset',
+    ];
+
     /**
      * The webhook actions execute_command also answers, by the same name
      * (WebMaven_Webhook_Actions::webhook_<name>). An explicit list: a new
      * action is never reachable through execute_command until it is named
-     * here. Restoring a backup, the site's addresses and the build's
-     * finalization are never on it (they answer REQUIRES_AGENT).
+     * here. Backups, the site's addresses and the build's finalization are
+     * never on it (they answer REQUIRES_AGENT).
      */
     const ACTION_COMMANDS = [
         'get_post_full', 'get_content_summary', 'get_global_styles', 'get_post_revisions',
@@ -38,11 +49,50 @@ class WebMaven_WordPress_Commands {
         'create_page', 'upload_media', 'cleanup_default_content', 'set_site_identity',
         'woocommerce_is_active', 'woocommerce_get_currency', 'woocommerce_create_product', 'woocommerce_list_products',
         'create_coupon', 'create_form', 'gift_cards_status', 'gift_cards_create_product',
-        'backup_create', 'backup_list',
     ];
 
-    /** The post types create_post writes (the list is filterable: webmaven_post_type_allowed). */
+    /**
+     * The commands execute_command answers itself, by the names its switch
+     * takes. With ACTION_COMMANDS, everything execute_command runs: any other
+     * name answers REQUIRES_AGENT or "Unknown command".
+     */
+    const COMMANDS = [
+        'create_post', 'update_post', 'delete_post', 'get_posts',
+        'get_comments', 'update_comment', 'delete_comment',
+        'create_category', 'create_tag', 'get_categories', 'get_tags', 'set_featured_image',
+        'get_users', 'get_plugins', 'set_homepage', 'set_page_on_front', 'set_page_for_posts',
+        'update_option', 'wp_update_option', 'get_option', 'wp_get_option', 'delete_option', 'wp_delete_option',
+        'batch_update_options', 'wp_batch_update_options',
+        'delete_file', 'get_files', 'get_system_info', 'clear_cache', 'get_themes', 'wp_get_themes',
+        'wp_create_menu', 'create_menu', 'wp_update_menu', 'update_menu', 'wp_delete_menu', 'delete_menu',
+        'wp_get_menus', 'get_menus', 'delete_widget', 'get_widgets', 'update_theme_options', 'get_theme_options',
+    ];
+
+    /** Whether execute_command runs $command itself (COMMANDS or ACTION_COMMANDS). */
+    public static function is_own_command($command): bool {
+        return is_string($command) && (in_array($command, self::COMMANDS, true) || in_array($command, self::ACTION_COMMANDS, true));
+    }
+
+    /**
+     * The post types the generic post commands (create_post, update_post,
+     * delete_post, set_featured_image, get_posts, get_post_full, the
+     * revisions and the content summary) read and write. A fixed list.
+     */
     const POST_TYPES = ['post', 'page', 'product'];
+
+    /**
+     * Post types no generic post command reads or writes: WordPress's own records (Customizer changesets, whose publishing
+     * applies their settings, privacy requests, the embeds' cache, custom
+     * CSS, revisions, menu items), the site editor's templates, parts,
+     * navigation, patterns, styles and fonts (the block commands write the
+     * parts, the navigation and the styles, cleaned), and WooCommerce's
+     * orders and refunds.
+     */
+    const NEVER_POST_TYPES = [
+        'customize_changeset', 'user_request', 'oembed_cache', 'custom_css', 'revision', 'nav_menu_item',
+        'wp_template', 'wp_template_part', 'wp_navigation', 'wp_block', 'wp_global_styles', 'wp_font_family', 'wp_font_face',
+        'shop_order', 'shop_order_refund', 'shop_order_placehold',
+    ];
 
     /**
      * WPMaven's own post meta that update_post may set besides the SEO
@@ -53,9 +103,6 @@ class WebMaven_WordPress_Commands {
 
     /** @var WebMaven_Webhook_Actions|null Injected so execute_command can delegate to webhook_<name> actions */
     private $webhook_actions = null;
-
-    /** @var string[] Inline scripts sanitize_llm_content took out of the content it was given last. */
-    private $_extracted_scripts = [];
 
     public function set_webhook_actions($webhook_actions) {
         $this->webhook_actions = $webhook_actions;
@@ -88,10 +135,9 @@ class WebMaven_WordPress_Commands {
      * (wp_kses_post: a separator may be a space, a privacy text may hold a
      * link); the store's sender address sanitize_email; the structured data
      * and the site details' registry are JSON, cleaned by shape; the site
-     * details and the summary may span lines. A name off the list is written
-     * only where the list is widened (webmaven_option_allowed), and its value
-     * is then written as given, as WebMaven_Option_Allowlist::theme_mod_value
-     * does.
+     * details and the summary may span lines. The option commands write no
+     * name off the list (they refuse it first); a value for such a name comes
+     * back as given.
      */
     public static function clean_option_value($option, $value) {
         $name = is_scalar($option) ? strtolower(trim((string) $option)) : '';
@@ -180,8 +226,16 @@ class WebMaven_WordPress_Commands {
         return is_scalar($value) ? $clean((string) $value) : '';
     }
 
-    /** What get_users answers for each user: no email address, no password or key. */
-    const LISTED_USER_FIELDS = ['ID', 'user_login', 'display_name', 'user_registered', 'roles'];
+    /**
+     * What get_users answers for each user: no email address, no password or
+     * key, nothing the service does not read. An administrator's login is
+     * never sent: login_hash stands in for it (WebMaven_User_Secrets::
+     * login_hash), which is what the service compares.
+     */
+    const LISTED_USER_FIELDS = ['ID', 'login_hash', 'display_name'];
+
+    /** The roles get_users lists in this edition: the site's administrators. */
+    const LISTED_USER_ROLES = ['administrator'];
 
     /** The statuses a remote call may give a post, a page or a product: WordPress's own. */
     const WRITE_STATUSES = ['publish', 'draft', 'pending', 'private', 'future'];
@@ -341,40 +395,11 @@ class WebMaven_WordPress_Commands {
                 if (strtolower($command) === 'backup_restore') {
                     throw new Exception('The command ' . $command . ' is not available through execute_command. Restores go through the backup tools, from a backup WPMaven created.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
                 }
-                // Commands another plugin registered (webmaven_command_handlers).
-                $handlers = self::command_handlers();
-                if (isset($handlers[$command])) {
-                    return call_user_func($handlers[$command], $args);
-                }
-                // A command no handler took: another plugin may answer it
-                // (webmaven_command_fallback). Otherwise this edition does
-                // not run it (REQUIRES_AGENT), or the name is unknown.
-                $answer = apply_filters('webmaven_command_fallback', null, $command, $args);
-                if ($answer !== null) {
-                    return $answer;
-                }
+                // Any other name: this edition does not run it
+                // (REQUIRES_AGENT), or the name is unknown.
                 WebMaven_Requires_Agent::check($command);
                 throw new Exception('Unknown command: ' . $command); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
-    }
-
-    /**
-     * Commands an add-on registers (WPMaven Agent): command name =>
-     * callable($args). Names must be lowercase snake_case; anything else, or
-     * a non-callable, is dropped. A case of execute_command always wins.
-     */
-    public static function command_handlers() {
-        $raw = apply_filters('webmaven_command_handlers', []);
-        $handlers = [];
-        if (!is_array($raw)) {
-            return $handlers;
-        }
-        foreach ($raw as $name => $callable) {
-            if (is_string($name) && preg_match('/^[a-z][a-z0-9_]{1,63}$/', $name) && is_callable($callable)) {
-                $handlers[$name] = $callable;
-            }
-        }
-        return $handlers;
     }
 
     // ===== REST API FALLBACK =====
@@ -382,15 +407,13 @@ class WebMaven_WordPress_Commands {
     // ===== POST OPERATIONS =====
 
     /**
-     * Sanitize LLM-generated content using wp_kses with extended allowed tags.
-     * Allows semantic HTML tags, inline styles, and SVGs that LLMs legitimately generate,
-     * while stripping dangerous elements like <script>, onclick handlers, etc.
-     */
-    /**
      * The tags and attributes a designed page keeps: WordPress's post
      * allowlist, the semantic HTML5 tags generation uses, style, class and
      * id on common tags, and the extensions the generation's zero-loss gate
      * proved necessary. Shared by the page commands and the block commands.
+     * It holds no <iframe> (an embed is checked by its address, see
+     * WebMaven_Content_Gate::take_iframes), no event attribute, no srcdoc
+     * and no formaction.
      */
     public function designed_allowed_html() {
         $allowed_tags = wp_kses_allowed_html('post');
@@ -454,64 +477,43 @@ class WebMaven_WordPress_Commands {
             }
         }
 
+        // An iframe is kept only on an embed host's address, checked before
+        // kses (WebMaven_Content_Gate::take_iframes): kses itself drops any
+        // other. No tag keeps an attribute that runs script or loads a page
+        // of its own.
+        // A dialog over the page and an SVG filter are not part of a design
+        // a call writes; nor is a password box, so an input keeps its type
+        // only among the ones designed forms use (any other shows as text).
+        unset($allowed_tags['iframe'], $allowed_tags['script'], $allowed_tags['object'], $allowed_tags['embed'], $allowed_tags['dialog']);
+        if (isset($allowed_tags['input']) && is_array($allowed_tags['input'])) {
+            $allowed_tags['input']['type'] = ['values' => self::DESIGNED_INPUT_TYPES];
+        }
+        foreach ($allowed_tags as $tag => $attrs) {
+            if (!is_array($attrs)) {
+                continue;
+            }
+            foreach (array_keys($attrs) as $attr) {
+                $name = strtolower((string) $attr);
+                if (strpos($name, 'on') === 0 || in_array($name, ['srcdoc', 'formaction'], true)) {
+                    unset($allowed_tags[$tag][$attr]);
+                }
+            }
+        }
+
         return $allowed_tags;
     }
 
+    /**
+     * Designed markup cleaned for saving: WordPress's kses with
+     * designed_allowed_html(), the <style> blocks and the embeds on the list
+     * kept apart and put back (WebMaven_Content_Gate::clean_html). Every
+     * piece of HTML a call writes ends here.
+     */
     public function sanitize_llm_content($content) {
-        if (empty($content)) {
+        if (!is_scalar($content) || (string) $content === '') {
             return '';
         }
-
-        // Extract <style> blocks before wp_kses (it would destroy CSS content inside them).
-        // We sanitize the CSS separately: strip anything that could escape the style tag.
-        $style_blocks = [];
-        $content = preg_replace_callback(
-            '/<style([^>]*)>(.*?)<\/style>/si',
-            function ($match) use (&$style_blocks) {
-                $css = $match[2];
-                // Strip anything that could escape the <style> context
-                $css = preg_replace('/<\/style/i', '', $css);
-                $css = preg_replace('/<script/i', '', $css);
-                // Remove CSS expressions (IE attack vector)
-                $css = preg_replace('/expression\s*\(/i', '', $css);
-                // Remove url() with javascript: protocol
-                $css = preg_replace('/url\s*\(\s*["\']?\s*javascript:/i', 'url(', $css);
-                $placeholder = '<!--STYLE_BLOCK_' . count($style_blocks) . '-->';
-                $style_blocks[$placeholder] = '<style' . $match[1] . '>' . $css . '</style>';
-                return $placeholder;
-            },
-            $content
-        );
-
-        // Take out the inline <script> blocks before wp_kses (it would strip
-        // them anyway). Unlike styles, they are never put back: the page is
-        // saved without them, and they are handed to the
-        // webmaven_page_scripts action once the page is saved.
-        $script_blocks = [];
-        $content = preg_replace_callback(
-            '/<script\b([^>]*)>(.*?)<\/script>/si',
-            function ($match) use (&$script_blocks) {
-                // Skip external scripts (src attribute)
-                if (preg_match('/\bsrc\s*=/i', $match[1])) return '';
-                $js = trim($match[2]);
-                if ($js === '') return '';
-                $script_blocks[] = $js;
-                return ''; // Removed from the content
-            },
-            $content
-        );
-        $this->_extracted_scripts = $script_blocks;
-
-        $allowed_tags = $this->designed_allowed_html();
-
-        $content = wp_kses($content, $allowed_tags);
-
-        // Re-insert sanitized <style> blocks
-        foreach ($style_blocks as $placeholder => $style_html) {
-            $content = str_replace($placeholder, $style_html, $content);
-        }
-
-        return $content;
+        return WebMaven_Content_Gate::clean_html((string) $content, $this->designed_allowed_html());
     }
 
     /**
@@ -548,21 +550,6 @@ class WebMaven_WordPress_Commands {
                     $key_parts[] = md5((string) ($params['content'] ?? ''));
                 }
                 break;
-            case 'upload_theme':
-                $key_parts[] = $params['theme_name'] ?? $params['name'] ?? '';
-                break;
-            case 'install_theme_from_url':
-                // Content-hash keyed: the finish build ships a NEW zip hash,
-                // so it must never be masked as a replay of the first install.
-                $key_parts[] = $params['sha256'] ?? $params['url'] ?? '';
-                $key_parts[] = $params['theme_slug'] ?? '';
-                break;
-            case 'install_plugin':
-                $key_parts[] = $params['plugin_slug'] ?? $params['slug'] ?? $params['plugin'] ?? '';
-                break;
-            case 'create_product':
-                $key_parts[] = $params['name'] ?? $params['title'] ?? '';
-                break;
             case 'woocommerce_create_product':
             case 'create_form':
                 // Both upsert by a stable key (product name or SKU, form
@@ -580,14 +567,37 @@ class WebMaven_WordPress_Commands {
      * A page (or a post) by its address: WordPress's get_page_by_path, except
      * where an add-on answers (a site in several languages, where several
      * pages share an address word: then the page of $lang, the main language
-     * by default, never another language's).
+     * by default, never another language's). The add-on's answer counts only
+     * when it is "none" or a post of the type asked for (page_of_type).
      */
-    private static function page_by_path($path, $output = OBJECT, $post_type = 'page', $lang = '') {
-        $found = apply_filters('webmaven_page_by_path', false, (string) $path, (string) $output, $post_type, (string) $lang);
-        if ($found !== false) {
+    public static function page_by_path($path, $output = OBJECT, $post_type = 'page', $lang = '') {
+        $found = apply_filters('webmaven_page_by_path', false, (string) $path, (string) $output, $post_type, self::language_tag($lang));
+        if ($found === null || ($found !== false && self::page_of_type($found, $post_type))) {
             return $found;
         }
         return get_page_by_path($path, $output, $post_type);
+    }
+
+    /** Whether $found (a post object, or a post as an array) is a post of one of the types asked for. */
+    private static function page_of_type($found, $post_type): bool {
+        $type = is_object($found) && isset($found->post_type) ? $found->post_type : (is_array($found) && isset($found['post_type']) ? $found['post_type'] : null);
+        return is_string($type) && in_array($type, (array) $post_type, true);
+    }
+
+    /** A language tag, or '' (WebMaven_Language_Tag). */
+    public static function language_tag($value): string {
+        return WebMaven_Language_Tag::clean($value);
+    }
+
+    /**
+     * The language a page or post is written in on a site in several
+     * languages ('' for the main language), where an add-on answers
+     * webmaven_post_language. It gets the call's language tag only, never the
+     * call, and its answer counts only as a language tag.
+     */
+    public static function post_language($args): string {
+        $asked = is_array($args) ? self::language_tag($args['lang'] ?? '') : '';
+        return self::language_tag(apply_filters('webmaven_post_language', '', $asked !== '' ? ['lang' => $asked] : []));
     }
 
     /**
@@ -608,13 +618,90 @@ class WebMaven_WordPress_Commands {
         return array_values(array_unique($ids));
     }
 
-    /** Whether create_post may write this post type: posts, pages and products (filterable: webmaven_post_type_allowed). */
+    /**
+     * Whether the generic post commands may read and write this post type:
+     * posts, pages and products, never one of NEVER_POST_TYPES.
+     */
     public static function post_type_allowed($type): bool {
-        if (!is_string($type) || $type === '') {
+        if (!is_string($type) || $type === '' || in_array($type, self::NEVER_POST_TYPES, true)) {
             return false;
         }
-        return in_array($type, self::POST_TYPES, true)
-            || (function_exists('apply_filters') && (bool) apply_filters('webmaven_post_type_allowed', false, $type));
+        return in_array($type, self::POST_TYPES, true);
+    }
+
+    /** The sentence a post type off the list answers with ($verb: create, change, delete or read). */
+    private static function post_type_refusal(string $verb, string $type): string {
+        $forms = ['create' => ['Creating', 'creates'], 'change' => ['Changing', 'changes'], 'delete' => ['Deleting', 'deletes'], 'read' => ['Reading', 'reads']];
+        list($doing, $does) = $forms[$verb] ?? $forms['change'];
+        $type = sanitize_key($type);
+        if (in_array($type, self::NEVER_POST_TYPES, true)) {
+            return 'WPMaven never ' . $does . ' a "' . $type . '" here: it ' . $does . ' posts, pages and products only.';
+        }
+        return $doing . ' a "' . $type . '" needs WPMaven Agent: WPMaven from WordPress.org ' . $does . ' posts, pages and products only. The owner can install WPMaven Agent from their WPMaven dashboard.';
+    }
+
+    /**
+     * The post a generic post command acts on, checked: one of the post
+     * types it may touch (post_type_allowed), of a type this site has now,
+     * and one the current user (WPMaven's account during a call) may $cap
+     * in WordPress (edit_post, delete_post or read_post). Throws otherwise.
+     */
+    /** Whether WordPress keeps a trash here: with EMPTY_TRASH_DAYS at 0, trashing deletes for good. */
+    public static function trash_is_on(): bool {
+        return !defined('EMPTY_TRASH_DAYS') || (bool) EMPTY_TRASH_DAYS;
+    }
+
+    /** The refusal when the trash is off: WordPress would delete for good. */
+    const TRASH_DISABLED = 'TRASH_DISABLED: The trash is turned off on this site, so this would be deleted for good. Nothing was removed.';
+
+    public static function allowed_post($id, string $cap, string $verb = 'change') {
+        $id = is_scalar($id) ? (int) $id : 0;
+        $post = $id > 0 ? get_post($id) : null;
+        if (!$post) {
+            throw new Exception('Post ' . $id . ' was not found.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+        $type = (string) $post->post_type;
+        if (!self::post_type_allowed($type)) {
+            $sentence = self::post_type_refusal($verb, $type);
+            if (in_array($type, self::NEVER_POST_TYPES, true)) {
+                throw new Exception($sentence); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+            }
+            throw new WebMaven_Requires_Agent($sentence); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+        self::check_post_type_registered($type);
+        if (function_exists('current_user_can') && !current_user_can($cap, $post->ID)) {
+            throw new Exception('WPMaven\'s account may not ' . $verb . ' post ' . (int) $post->ID . ' on this site.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+        return $post;
+    }
+
+    /** Throws when $type is not a post type this site has now (a product without WooCommerce). */
+    private static function check_post_type_registered(string $type): void {
+        if (function_exists('post_type_exists') && !post_type_exists($type)) {
+            throw new Exception('This site has no "' . sanitize_key($type) . '" now' . ($type === 'product' ? ': WooCommerce is not active.' : '.')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+    }
+
+    /**
+     * Throws when the current user may not create a $type or give it
+     * $status, as WordPress's own screens check it: the type's create_posts,
+     * and its publish_posts for a published, scheduled or private one.
+     */
+    private static function check_can_write_type(string $type, string $status): void {
+        self::check_post_type_registered($type);
+        $object = function_exists('get_post_type_object') ? get_post_type_object($type) : null;
+        if (!$object || !function_exists('current_user_can')) {
+            return;
+        }
+        $caps = [(string) $object->cap->create_posts];
+        if (in_array($status, ['publish', 'future', 'private'], true)) {
+            $caps[] = (string) $object->cap->publish_posts;
+        }
+        foreach ($caps as $cap) {
+            if (!current_user_can($cap)) {
+                throw new Exception('WPMaven\'s account may not ' . ($cap === $object->cap->publish_posts ? 'publish' : 'create') . ' a "' . sanitize_key($type) . '" on this site.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+            }
+        }
     }
 
     public function create_post($args) {
@@ -622,7 +709,10 @@ class WebMaven_WordPress_Commands {
         // Templates, global styles and custom CSS are the theme's: only posts,
         // pages and products are written here.
         if (!self::post_type_allowed($post_type)) {
-            throw new WebMaven_Requires_Agent('Creating a "' . sanitize_key($post_type) . '" needs WPMaven Agent: WPMaven from WordPress.org creates posts, pages and products only. The owner can install WPMaven Agent from their WPMaven dashboard.');
+            if (in_array($post_type, self::NEVER_POST_TYPES, true)) {
+                throw new Exception(self::post_type_refusal('create', $post_type)); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+            }
+            throw new WebMaven_Requires_Agent(self::post_type_refusal('create', $post_type)); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         $post_data = [
             'post_title' => sanitize_text_field($args['title'] ?? 'New Post'),
@@ -630,6 +720,7 @@ class WebMaven_WordPress_Commands {
             'post_status' => self::remote_post_status($args['status'] ?? 'draft', self::WRITE_STATUSES),
             'post_type' => $post_type
         ];
+        self::check_can_write_type($post_type, $post_data['post_status']);
 
         // Original dates (1.2.6, site migration): `date` is the site's local
         // time and `date_gmt` UTC, both 'Y-m-d H:i:s'. An invalid one refuses
@@ -708,12 +799,12 @@ class WebMaven_WordPress_Commands {
         // page or post is written in ('' for the main language). Its upsert
         // finds the page of that language at the address, never another
         // language's. Otherwise: '' and nothing changes.
-        $lang = (string) apply_filters('webmaven_post_language', '', $args);
+        $lang = self::post_language($args);
 
         // Upsert-by-slug (opt-in): when the slug is already taken by a post of
         // the same type, update that post in place instead of letting WordPress
-        // append a -2 suffix. Draft/auto-draft page placeholders are removed so
-        // the fresh content claims a clean slug (mirrors the create path).
+        // append a -2 suffix. A draft at the slug is updated in place the same
+        // way, never deleted.
         $upsert = !empty($args['upsert']);
         // A connected site (the owner's existing WordPress, 2026-09-22): the
         // first build never rewrites a page or post the owner made and never
@@ -808,13 +899,8 @@ class WebMaven_WordPress_Commands {
                     $existing = ($ours && WebMaven_AI_Marking::is_ai_generated($ours->ID)) ? $ours : null;
                 }
             }
-            // A draft placeholder at the slug goes (hosted sites), except
-            // WordPress's untouched privacy draft, which is replaced in place.
-            if ($existing && $post_data['post_type'] === 'page' && in_array($existing->post_status, ['draft', 'auto-draft'], true) && !$protect
-                && !(class_exists('WebMaven_Default_Content') && WebMaven_Default_Content::untouched_kind($existing) !== null)) {
-                wp_delete_post($existing->ID, true);
-                $existing = null;
-            }
+            // A draft at the slug is updated in place like any post there,
+            // never deleted.
             if ($existing && class_exists('WebMaven_Default_Content')) {
                 $replaced_default = WebMaven_Default_Content::untouched_kind($existing);
             }
@@ -822,8 +908,9 @@ class WebMaven_WordPress_Commands {
                 $post_data['ID'] = $existing->ID;
                 // Don't demote an already-published post to the 'draft' default
                 // when the caller didn't ask for a status change.
+                // An auto-draft becomes a draft: WordPress deletes auto-drafts after a week.
                 if (!isset($args['status'])) {
-                    $post_data['post_status'] = $existing->post_status;
+                    $post_data['post_status'] = $existing->post_status === 'auto-draft' ? 'draft' : $existing->post_status;
                 }
                 $upsert_updated = true;
             }
@@ -832,9 +919,25 @@ class WebMaven_WordPress_Commands {
         // WordPress unslashes what it is given, so the data is slashed: a
         // backslash in the content (a css escape, a path) is kept, as the
         // edit engine's rewrite_fullhtml_page keeps it.
+        // Every field above is cleaned (the content by sanitize_llm_content),
+        // so WordPress's own kses stands aside for this save only
+        // (WebMaven_Content_Gate): an upserted page's stored fields stay.
+        // A post upserted in place is changed as update_post changes one: the
+        // account must be allowed to edit it.
+        if (!empty($post_data['ID'])) {
+            self::allowed_post($post_data['ID'], 'edit_post');
+            // What the post held before stays in its revisions (a draft
+            // updated in place included), so the owner can bring it back.
+            $previous_id = (int) $post_data['ID'];
+            if ($upsert_updated && function_exists('wp_save_post_revision')) {
+                WebMaven_Content_Gate::save(function () use ($previous_id) { return wp_save_post_revision($previous_id); });
+            }
+        }
         do_action('webmaven_post_save_start', $lang);
         try {
-            $post_id = wp_insert_post(wp_slash($post_data));
+            $post_id = WebMaven_Content_Gate::save(function () use ($post_data) {
+                return wp_insert_post(wp_slash($post_data));
+            });
         } finally {
             do_action('webmaven_post_save_end');
         }
@@ -871,13 +974,6 @@ class WebMaven_WordPress_Commands {
         }
         if ($wm_page !== '') {
             update_post_meta($post_id, '_webmaven_page', $wm_page);
-        }
-
-        // The inline scripts taken out of the content (sanitize_llm_content),
-        // for webmaven_page_scripts. This edition keeps none of them.
-        if (!empty($this->_extracted_scripts)) {
-            do_action('webmaven_page_scripts', (int) $post_id, $this->_extracted_scripts);
-            $this->_extracted_scripts = [];
         }
 
         // Set featured image
@@ -974,15 +1070,12 @@ class WebMaven_WordPress_Commands {
     }
 
     /**
-     * sanitize_llm_content with the inline scripts it took out of this
-     * content (and only this content): [clean content, script blocks].
+     * A page's content cleaned as sanitize_llm_content cleans it:
+     * [clean content, scripts kept]. This edition keeps no script a call
+     * sends, so the second is always empty.
      */
     public function sanitize_page_content($content) {
-        $this->_extracted_scripts = [];
-        $clean = $this->sanitize_llm_content((string) $content);
-        $scripts = $this->_extracted_scripts;
-        $this->_extracted_scripts = [];
-        return [$clean, $scripts];
+        return [$this->sanitize_llm_content((string) $content), []];
     }
 
     /**
@@ -1000,7 +1093,7 @@ class WebMaven_WordPress_Commands {
      */
     public function rewrite_fullhtml_page($post_id, $content, $title = null, $keep = null) {
         $post_id = (int) $post_id;
-        list($clean, $scripts) = $this->sanitize_page_content($content);
+        list($clean) = $this->sanitize_page_content($content);
         if (is_callable($keep)) {
             $clean = (string) $keep($clean);
         }
@@ -1009,10 +1102,15 @@ class WebMaven_WordPress_Commands {
             'post_content' => $clean,
         ];
         if ($title !== null) {
-            $data['post_title'] = (string) $title;
+            // A title is text: saved below past WordPress's kses, so cleaned here.
+            $data['post_title'] = sanitize_text_field((string) $title);
         }
 
-        $result = wp_update_post(wp_slash($data), true);
+        // The new content is cleaned and the owner's blocks kept are what
+        // WordPress stored: neither goes through kses again (WebMaven_Content_Gate).
+        $result = WebMaven_Content_Gate::save(function () use ($data) {
+            return wp_update_post(wp_slash($data), true);
+        });
         if (is_wp_error($result)) {
             return $result;
         }
@@ -1022,9 +1120,8 @@ class WebMaven_WordPress_Commands {
 
         update_post_meta($post_id, '_webmaven_fullhtml', 1);
         WebMaven_AI_Marking::mark_post($post_id);
-        // The inline scripts taken out of the new content, for
-        // webmaven_page_scripts. This edition keeps none of them.
-        do_action('webmaven_page_scripts', $post_id, $scripts);
+        // The inline scripts taken out of the new content are dropped: this
+        // edition runs no script a call sends.
         return $post_id;
     }
 
@@ -1034,12 +1131,20 @@ class WebMaven_WordPress_Commands {
             throw new Exception('Post ID is required for update');
         }
         $this->refuse_owners_post_if_protected($args, $id, 'edit');
+        // Only a post, a page or a product, which the account may edit: never
+        // a template, a changeset or another plugin's record.
+        $post = self::allowed_post($id, 'edit_post');
 
         $post_data = ['ID' => $id];
 
         if (isset($args['title'])) $post_data['post_title'] = sanitize_text_field($args['title']);
         if (isset($args['content'])) $post_data['post_content'] = $this->sanitize_llm_content(is_scalar($args['content']) ? (string) $args['content'] : '');
-        if (isset($args['status'])) $post_data['post_status'] = self::remote_post_status($args['status'], self::WRITE_STATUSES);
+        if (isset($args['status'])) {
+            $post_data['post_status'] = self::remote_post_status($args['status'], self::WRITE_STATUSES);
+            if ($post_data['post_status'] !== $post->post_status) {
+                self::check_can_write_type((string) $post->post_type, $post_data['post_status']);
+            }
+        }
         if (isset($args['excerpt'])) $post_data['post_excerpt'] = sanitize_textarea_field($args['excerpt']);
 
         // Meta input: WPMaven's own fields and the SEO plugins' only, never
@@ -1049,7 +1154,11 @@ class WebMaven_WordPress_Commands {
             $post_data['meta_input'] = self::clean_post_meta(self::allowed_post_meta($args['meta_input'], $meta_refused));
         }
 
-        $post_id = wp_update_post(wp_slash($post_data));
+        // The fields given are cleaned above; a field not given (a status-only
+        // update) stays exactly as stored (WebMaven_Content_Gate).
+        $post_id = WebMaven_Content_Gate::save(function () use ($post_data) {
+            return wp_update_post(wp_slash($post_data));
+        });
 
         if (is_wp_error($post_id)) {
             throw new Exception('Failed to update post: ' . $post_id->get_error_message()); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
@@ -1061,13 +1170,6 @@ class WebMaven_WordPress_Commands {
             update_post_meta($post_id, '_webmaven_fullhtml', 1);
             // The agent (re)wrote the content: (re)stamp the AI marker too.
             WebMaven_AI_Marking::mark_post($post_id);
-        }
-
-        // The inline scripts taken out of the content (sanitize_llm_content),
-        // for webmaven_page_scripts. This edition keeps none of them.
-        if (!empty($this->_extracted_scripts)) {
-            do_action('webmaven_page_scripts', (int) $post_id, $this->_extracted_scripts);
-            $this->_extracted_scripts = [];
         }
 
         // Update individual meta fields if provided separately (the same keys).
@@ -1091,13 +1193,12 @@ class WebMaven_WordPress_Commands {
 
     /**
      * The meta fields update_post may write (POST_META_KEYS and the SEO
-     * plugins' fields), the others named in $refused. The list is filterable
-     * (webmaven_post_meta_allowed).
+     * plugins' fields), the others named in $refused. A fixed list.
      */
     /**
      * The values of meta fields allowed_post_meta let through, cleaned: those
      * of WPMaven's own and the SEO plugins' fields with clean_value (a share
-     * image address stays an address). A field the filter adds is written as
+     * image address stays an address).
      * given.
      */
     private static function clean_post_meta(array $meta): array {
@@ -1118,8 +1219,7 @@ class WebMaven_WordPress_Commands {
             if ($key === '') {
                 continue;
             }
-            if (in_array($key, self::POST_META_KEYS, true) || in_array($key, $seo, true)
-                || (function_exists('apply_filters') && (bool) apply_filters('webmaven_post_meta_allowed', false, $key))) {
+            if (in_array($key, self::POST_META_KEYS, true) || in_array($key, $seo, true)) {
                 $out[$key] = $value;
             } else {
                 $refused[] = $key;
@@ -1134,19 +1234,58 @@ class WebMaven_WordPress_Commands {
             throw new Exception('Post ID is required for deletion');
         }
         $this->refuse_owners_post_if_protected($args, $id, 'delete');
+        $post = self::allowed_post($id, 'delete_post', 'delete');
 
-        $result = wp_delete_post($id, !empty($args['force']) && rest_sanitize_boolean($args['force']));
-        
-        if (!$result) {
-            throw new Exception('Failed to delete post');
+        // To the trash, never deleted for good (a call's "force" is not read):
+        // the owner brings it back from the Trash, and WordPress empties it.
+        if ((string) $post->post_status === 'trash') {
+            return ['deleted' => true, 'trashed' => true, 'post_id' => $id];
         }
-        
-        return ['deleted' => true, 'post_id' => $id];
+        if (!self::trash_is_on()) {
+            throw new Exception(self::TRASH_DISABLED); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+        // WordPress saves the post again on its way to the trash: its content stays as stored.
+        $result = WebMaven_Content_Gate::save(function () use ($id) {
+            return wp_trash_post($id);
+        });
+
+        if (!$result) {
+            throw new Exception('Failed to move the post to the trash');
+        }
+
+        return ['deleted' => true, 'trashed' => true, 'post_id' => $id];
     }
     
+    /**
+     * The post types a listing asks for, as the generic commands may read
+     * them: 'any' (or nothing) is every searchable type on the list, a type
+     * or a list of types keeps those on the list. Throws when none is.
+     */
+    public static function readable_post_types($asked, $default = 'post'): array {
+        $asked = $asked === null || $asked === '' || $asked === [] ? $default : $asked;
+        if ($asked === 'any') {
+            $types = function_exists('get_post_types') ? array_values((array) get_post_types(['exclude_from_search' => false])) : self::POST_TYPES;
+        } else {
+            $types = array_map(function ($type) {
+                return is_scalar($type) ? sanitize_key((string) $type) : '';
+            }, is_array($asked) ? array_values($asked) : [$asked]);
+        }
+        $types = array_values(array_unique(array_filter($types, [__CLASS__, 'post_type_allowed'])));
+        if (!$types) {
+            throw new Exception('WPMaven lists posts, pages and products only.');
+        }
+        return $types;
+    }
+
+    /** Whether the current user (WPMaven's account during a call) may read this row of a listing. */
+    private static function row_readable($row): bool {
+        $id = is_object($row) ? (int) ($row->ID ?? 0) : (is_scalar($row) ? (int) $row : 0);
+        return $id > 0 && (!function_exists('current_user_can') || current_user_can('read_post', $id));
+    }
+
     public function get_posts($args) {
         $query_args = [
-            'post_type' => self::query_arg($args['post_type'] ?? 'post', 'sanitize_key'),
+            'post_type' => self::readable_post_types($args['post_type'] ?? 'post'),
             'post_status' => self::remote_post_status($args['status'] ?? 'publish', self::READ_STATUSES),
             'numberposts' => intval($args['number'] ?? 10),
             'fields' => self::query_arg($args['fields'] ?? 'all')
@@ -1156,7 +1295,8 @@ class WebMaven_WordPress_Commands {
             $query_args['date_query'] = self::clean_value($args['date_query']);
         }
 
-        $posts = get_posts($query_args);
+        // Each row the account may read only, as WordPress's own lists show them.
+        $posts = array_values(array_filter(get_posts($query_args), [__CLASS__, 'row_readable']));
 
         // A page password is a secret like any other (2026-09-22): the rows
         // came back as WP_Post objects with post_password in the clear. Each
@@ -1274,6 +1414,7 @@ class WebMaven_WordPress_Commands {
         }
 
         $post_id = intval($args['post_id']);
+        self::allowed_post($post_id, 'edit_post');
 
         if (!empty($args['image_id'])) {
             // Set by attachment ID
@@ -1353,6 +1494,7 @@ class WebMaven_WordPress_Commands {
         }
 
         $comment_data = ['comment_ID' => intval($args['comment_id'])];
+        WebMaven_Remote_Caps::check('edit_comment', 'change comment ' . $comment_data['comment_ID'], $comment_data['comment_ID']);
 
         $status = isset($args['status']) ? sanitize_key($args['status']) : '';
         if ($status !== '') {
@@ -1367,10 +1509,14 @@ class WebMaven_WordPress_Commands {
             $comment_data['comment_approved'] = $status_map[$status] ?? $status;
         }
         if (isset($args['content'])) {
-            $comment_data['comment_content'] = wp_kses_post($args['content']);
+            $comment_data['comment_content'] = wp_kses_post(is_scalar($args['content']) ? (string) $args['content'] : '');
         }
 
-        $result = wp_update_comment($comment_data);
+        // WordPress filters the whole stored comment again on any update (a
+        // status change too): the new text is cleaned above, the rest stays.
+        $result = WebMaven_Content_Gate::save(function () use ($comment_data) {
+            return wp_update_comment($comment_data);
+        });
 
         if (is_wp_error($result)) {
             throw new \Exception($result->get_error_message()); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
@@ -1385,14 +1531,22 @@ class WebMaven_WordPress_Commands {
         }
 
         $comment_id = intval($args['comment_id']);
-        $force = !empty($args['force']);
-        $result = wp_delete_comment($comment_id, $force);
+        WebMaven_Remote_Caps::check('edit_comment', 'delete comment ' . $comment_id, $comment_id);
+        // To the trash, never deleted for good (a call's "force" is not read).
+        $comment = get_comment($comment_id);
+        if ($comment && (string) $comment->comment_approved === 'trash') {
+            return ['success' => true, 'trashed' => true, 'comment_id' => $comment_id];
+        }
+        if (!self::trash_is_on()) {
+            throw new \Exception(self::TRASH_DISABLED); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+        $result = wp_trash_comment($comment_id);
 
         if (!$result) {
-            throw new \Exception('Failed to delete comment');
+            throw new \Exception('Failed to move the comment to the trash');
         }
 
-        return ['success' => true, 'comment_id' => $comment_id];
+        return ['success' => true, 'trashed' => true, 'comment_id' => $comment_id];
     }
 
     // ===== USER OPERATIONS =====
@@ -1404,36 +1558,51 @@ class WebMaven_WordPress_Commands {
         // whatever `fields` asks for (2026-09-22). Fetch
         // full objects so `roles` is available, then project every row through
         // the safe redactor before it can be json_encode'd back to the API.
+        // This edition lists the site's administrators only (what the
+        // service checks: the hashes of their logins), never WPMaven's own
+        // account.
+        $roles = self::LISTED_USER_ROLES;
+        $asked = self::query_arg($args['role'] ?? '');
         $query_args = [
             'number' => intval($args['number'] ?? 10),
-            'role' => self::query_arg($args['role'] ?? ''),
             'fields' => 'all',
+            // A role off the list reads as the list's: nothing else is listed.
+            'role__in' => (is_string($asked) && $asked !== '' && in_array($asked, $roles, true)) ? [$asked] : $roles,
         ];
+        if (class_exists('WebMaven_Service_Account') && WebMaven_Service_Account::stored_id() > 0) {
+            $query_args['exclude'] = [WebMaven_Service_Account::stored_id()]; // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- one user (WPMaven's own account) left out of a short list of administrators
+        }
 
         $users = get_users($query_args);
-        $safe = array_map(['WebMaven_User_Secrets', 'redact_user'], $users);
+        $safe = array_map(function ($user) {
+            $row = WebMaven_User_Secrets::redact_user($user);
+            // The login stays on the site: its hash stands in for it.
+            $row['login_hash'] = WebMaven_User_Secrets::login_hash((string) ($row['user_login'] ?? ''));
+            unset($row['user_login']);
+            return $row;
+        }, (array) $users);
 
-        // An explicit (safe) fields subset narrows the projection; 'all' or no
-        // fields returns every listed field. The users' email addresses are
-        // not listed: they stay on the site unless another plugin lists them
-        // (webmaven_listed_user_fields, within the safe fields only).
-        $listed = function_exists('apply_filters') ? apply_filters('webmaven_listed_user_fields', self::LISTED_USER_FIELDS) : self::LISTED_USER_FIELDS;
-        $listed = array_values(array_intersect(WebMaven_User_Secrets::SAFE_USER_FIELDS, is_array($listed) ? $listed : self::LISTED_USER_FIELDS));
-        $subset = array_values(array_intersect(WebMaven_User_Secrets::safe_fields_subset(self::query_arg($args['fields'] ?? 'all')), $listed));
+        // An explicit (safe) fields subset narrows the projection (asking for
+        // user_login answers login_hash); 'all' or no fields returns every
+        // listed field. The users' email addresses are not listed: they stay
+        // on the site.
+        $asked_fields = WebMaven_User_Secrets::safe_fields_subset(self::query_arg($args['fields'] ?? 'all'));
+        if (in_array('user_login', $asked_fields, true)) {
+            $asked_fields[] = 'login_hash';
+        }
+        $subset = array_values(array_intersect(self::LISTED_USER_FIELDS, $asked_fields));
         if (!$subset) {
-            $subset = $listed;
+            $subset = self::LISTED_USER_FIELDS;
         }
-        if ($subset !== WebMaven_User_Secrets::SAFE_USER_FIELDS) {
-            $safe = array_map(function ($row) use ($subset) {
-                $out = [];
-                foreach ($subset as $field) {
-                    if (array_key_exists($field, $row)) {
-                        $out[$field] = $row[$field];
-                    }
+        $safe = array_map(function ($row) use ($subset) {
+            $out = [];
+            foreach ($subset as $field) {
+                if (array_key_exists($field, $row)) {
+                    $out[$field] = $row[$field];
                 }
-                return $out;
-            }, $safe);
-        }
+            }
+            return $out;
+        }, $safe);
 
         return [
             'users' => array_values($safe),
@@ -1585,6 +1754,12 @@ class WebMaven_WordPress_Commands {
             throw new Exception('Cannot read protected option: ' . $option); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
 
+        // Only the settings WPMaven works with (WebMaven_Option_Allowlist::readable):
+        // another plugin's option answers REQUIRES_AGENT.
+        if (!WebMaven_Option_Allowlist::readable($option)) {
+            throw new WebMaven_Requires_Agent(WebMaven_Option_Allowlist::read_refusal($option)); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+
         $default = self::clean_value($args['default'] ?? false);
         $value = get_option($option, $default);
 
@@ -1666,10 +1841,14 @@ class WebMaven_WordPress_Commands {
         if (!$page_id) {
             throw new Exception('page_id, slug, or title required to set homepage');
         }
-        if (!get_post($page_id)) {
+        $page = get_post($page_id);
+        if (!$page || $page->post_type !== 'page' || $page->post_status === 'trash') {
             throw new Exception("Page {$page_id} not found"); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         $this->refuse_owners_post_if_protected($args, $page_id, 'make the homepage of');
+        // The front page and the posts page are the site's look; the page itself is changed too.
+        WebMaven_Remote_Caps::check('edit_theme_options', 'choose the site\'s home page');
+        WebMaven_Remote_Caps::check('edit_post', 'make page ' . (int) $page_id . ' the site\'s home page', (int) $page_id);
         update_option('show_on_front', 'page');
         update_option('page_on_front', $page_id);
         return [
@@ -1716,6 +1895,9 @@ class WebMaven_WordPress_Commands {
             throw new Exception('page_for_posts target must be an existing page');
         }
         $this->refuse_owners_post_if_protected($args, $page_id, 'make the posts page of');
+        // The front page and the posts page are the site's look; the page itself is changed too.
+        WebMaven_Remote_Caps::check('edit_theme_options', 'choose the site\'s posts page');
+        WebMaven_Remote_Caps::check('edit_post', 'make page ' . (int) $page_id . ' the site\'s posts page', (int) $page_id);
         if ((int) get_option('page_on_front') === $page_id) {
             throw new Exception('page_for_posts cannot be the same as the front page');
         }
@@ -1797,6 +1979,16 @@ class WebMaven_WordPress_Commands {
                 ];
                 continue;
             }
+            // And only with the capability WordPress's own screen for it asks.
+            $cap = WebMaven_Option_Allowlist::capability($option_name);
+            if (function_exists('current_user_can') && !current_user_can($cap)) {
+                $failed_options[] = [
+                    'name' => $option_name,
+                    'error' => 'WPMaven\'s account may not change the setting "' . $option_name . '" on this site (WordPress asks for the ' . $cap . ' capability, which its role does not have).',
+                    'code' => WebMaven_Remote_Caps::NOT_ALLOWED,
+                ];
+                continue;
+            }
 
             $option_value = self::clean_option_value($option_name, $option_value);
 
@@ -1813,10 +2005,10 @@ class WebMaven_WordPress_Commands {
             }
         }
 
-        // Delete transients. WPMaven's own (the updater's manifest cache, the
-        // webhook replay nonces, the idempotency keys) ask the same list as
-        // an option write, by their bare name and by the row WordPress
-        // stores them in (2026-09-22).
+        // Delete transients: WPMaven's own caches only, never another
+        // plugin's. Its bookkeeping (the webhook replay nonces, the
+        // idempotency keys) asks the same list as an option write, by its
+        // bare name and by the row WordPress stores it in.
         $failed_transients = [];
         foreach ($delete_transients as $transient) {
             if (empty($transient) || !is_scalar($transient)) {
@@ -1831,6 +2023,14 @@ class WebMaven_WordPress_Commands {
                 $failed_transients[] = [
                     'name' => $transient,
                     'error' => 'Internal transient cannot be deleted'
+                ];
+                continue;
+            }
+            if (!self::is_own_transient($transient)) {
+                $failed_transients[] = [
+                    'name' => $transient,
+                    'error' => 'WPMaven from WordPress.org deletes only its own cached data, never another plugin\'s.',
+                    'code' => WebMaven_Requires_Agent::CODE,
                 ];
                 continue;
             }
@@ -1864,7 +2064,16 @@ class WebMaven_WordPress_Commands {
         if (!current_user_can('delete_posts')) {
             throw new Exception('Insufficient permissions to delete files');
         }
-        
+        WebMaven_Remote_Caps::check('delete_post', 'delete file ' . $id, $id);
+        // A file a page, a post, a product or the site's look still uses is
+        // never deleted (media_delete's check): its sentence says where.
+        if (class_exists('WebMaven_Media_Usage')) {
+            $uses = WebMaven_Media_Usage::fresh_uses([$id])['uses'][$id] ?? [];
+            if ($uses) {
+                throw new Exception('IN_USE: ' . WebMaven_Media_Usage::in_use_sentence($id, count($uses))); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+            }
+        }
+
         $result = wp_delete_attachment($id, !empty($args['force']) && rest_sanitize_boolean($args['force']));
         
         if (!$result) {
@@ -1920,20 +2129,28 @@ class WebMaven_WordPress_Commands {
     }
     
     /**
-     * Empties WordPress's object cache. The transients in the database stay:
-     * they are rows of the options table, and this edition runs no raw SQL
-     * write (another plugin may add to the answer: webmaven_clear_cache).
+     * Clears what a change leaves cached: the options WordPress keeps in its
+     * object cache, and the page caches of the caching plugins it knows
+     * (WebMaven_Cap_Edit_Operations::purge_all_caches). Never the whole
+     * object cache: with a persistent one that would drop every transient
+     * (the signed calls' replay protection among them) and, on a shared one,
+     * other sites' entries. The transients in the database stay: they are
+     * rows of the options table, and this edition runs no raw SQL write.
      */
     public function clear_cache($args) {
-        if (function_exists('wp_cache_flush')) {
-            wp_cache_flush();
-        }
         if (function_exists('wp_cache_delete')) {
             wp_cache_delete('alloptions', 'options');
+            wp_cache_delete('notoptions', 'options');
         }
-        $answer = ['cache_cleared' => true, 'transients_cleared' => false];
-        $more = apply_filters('webmaven_clear_cache', null, is_array($args) ? self::clean_value($args) : []);
-        return is_array($more) ? array_merge($answer, $more) : $answer;
+        if (class_exists('WebMaven_Cap_Edit_Operations')) {
+            WebMaven_Cap_Edit_Operations::purge_all_caches();
+        }
+        return ['cache_cleared' => true, 'transients_cleared' => false];
+    }
+
+    /** Whether a transient is one of WPMaven's own caches (webmaven_*, wpmaven_*). */
+    public static function is_own_transient($name): bool {
+        return is_string($name) && preg_match('/^(?:webmaven|wpmaven)_[a-z0-9_-]+$/i', $name) === 1;
     }
 
     /** Set once the leftover wpai_backup_* options no longer autoload. */
@@ -2005,6 +2222,7 @@ class WebMaven_WordPress_Commands {
         if (empty($args['name'])) {
             throw new Exception('name parameter is required');
         }
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s menus');
 
         $name = sanitize_text_field($args['name']);
         // Each item's fields are cleaned once, here: the page lookups, the
@@ -2053,29 +2271,12 @@ class WebMaven_WordPress_Commands {
         $added_items = [];
         $skipped_items = [];
         if (!empty($items) && is_array($items)) {
-            WebMaven_Log::write("[WebMaven Menu] Creating menu '{$name}' with " . count($items) . " items");
-            WebMaven_Log::write("[WebMaven Menu] Menu items to add: " . json_encode(array_map(function($item) {
-                return [
-                    'title' => $item['title'] ?? '',
-                    'object_slug' => $item['object_slug'] ?? $item['slug'] ?? '',
-                    'object' => $item['object'] ?? ''
-                ];
-            }, $items)));
-
-            // Get all existing pages for debugging
-            $all_pages = get_posts([
-                'post_type' => 'page',
-                'post_status' => ['publish', 'draft', 'private'],
-                'numberposts' => -1
-            ]);
-            $existing_page_slugs = array_map(function($p) {
-                return $p->post_name;
-            }, $all_pages);
-            WebMaven_Log::write("[WebMaven Menu] Existing page slugs in WordPress: " . implode(', ', $existing_page_slugs));
-
+            // What was added and what was skipped (with why) goes back in the
+            // answer; nothing of it is written to the log.
             foreach ($items as $index => $item) {
                 $menu_item_data = [
-                    'menu-item-title' => $item['title'] ?? '',
+                    // Text only (clean_menu_item): WordPress prints a menu label as it is stored.
+                    'menu-item-title' => sanitize_text_field($item['title'] ?? ''),
                     'menu-item-status' => 'publish',
                     'menu-item-position' => $item['order'] ?? $index
                 ];
@@ -2084,8 +2285,6 @@ class WebMaven_WordPress_Commands {
 
                 // Handle different item types
                 if (!empty($item['object']) && $item['object'] === 'page') {
-                    WebMaven_Log::write("[WebMaven Menu] Looking up page with slug: '{$item_slug}'");
-
                     // Page menu item - look up by slug
                     $page = self::page_by_path($item_slug);
 
@@ -2138,7 +2337,6 @@ class WebMaven_WordPress_Commands {
                         ]);
                         if (!empty($by_title)) {
                             $page = $by_title[0];
-                            WebMaven_Log::write("[WebMaven Menu] Resolved '{$item_slug}' via title match '{$item['title']}'");
                         }
                     }
 
@@ -2147,7 +2345,6 @@ class WebMaven_WordPress_Commands {
                         $by_title_slug = self::page_by_path(sanitize_title($item['title']));
                         if ($by_title_slug && $by_title_slug->post_status === 'publish') {
                             $page = $by_title_slug;
-                            WebMaven_Log::write("[WebMaven Menu] Resolved '{$item_slug}' via title-derived slug '" . sanitize_title($item['title']) . "'");
                         }
                     }
 
@@ -2155,18 +2352,13 @@ class WebMaven_WordPress_Commands {
                     // draft/private hit (previous behavior, now demoted to last).
                     if (!$page && $non_published) {
                         $page = $non_published;
-                        WebMaven_Log::write("[WebMaven Menu] Accepting non-published page for '{$item_slug}' (status: {$page->post_status}) — no published match found");
                     }
 
                     if ($page) {
                         $menu_item_data['menu-item-type'] = 'post_type';
                         $menu_item_data['menu-item-object'] = 'page';
                         $menu_item_data['menu-item-object-id'] = $page->ID;
-                        WebMaven_Log::write("[WebMaven Menu] SUCCESS: Found page '{$item_slug}' with ID {$page->ID}, actual slug: '{$page->post_name}'");
                     } else {
-                        // Page not found - log detailed info for debugging
-                        WebMaven_Log::write("[WebMaven Menu] FAILED: Page NOT FOUND for slug '{$item_slug}'");
-                        WebMaven_Log::write("[WebMaven Menu] Available pages at this moment: " . implode(', ', $existing_page_slugs));
                         $skipped_items[] = [
                             'slug' => $item_slug,
                             'title' => $item['title'] ?? '',
@@ -2179,7 +2371,6 @@ class WebMaven_WordPress_Commands {
                     $menu_item_data['menu-item-type'] = 'custom';
                     $menu_item_data['menu-item-url'] = $item['url'];
                 } else {
-                    WebMaven_Log::write("WebMaven: Invalid menu item - no page object or URL: " . json_encode($item));
                     $skipped_items[] = [
                         'slug' => $item_slug,
                         'title' => $item['title'] ?? '',
@@ -2188,7 +2379,9 @@ class WebMaven_WordPress_Commands {
                     continue;
                 }
 
-                $item_id = wp_update_nav_menu_item($menu_id, 0, $menu_item_data);
+                $item_id = WebMaven_Content_Gate::save(function () use ($menu_id, $menu_item_data) {
+                    return wp_update_nav_menu_item($menu_id, 0, $menu_item_data);
+                });
                 if (!is_wp_error($item_id)) {
                     // Ours: a later build on a connected site tells our menu
                     // items from the owner's by this marker.
@@ -2201,7 +2394,6 @@ class WebMaven_WordPress_Commands {
                         'slug' => $item_slug
                     ];
                 } else {
-                    WebMaven_Log::write("WebMaven: Failed to add menu item '{$item_slug}': " . $item_id->get_error_message());
                     $skipped_items[] = [
                         'slug' => $item_slug,
                         'title' => $item['title'] ?? '',
@@ -2209,8 +2401,6 @@ class WebMaven_WordPress_Commands {
                     ];
                 }
             }
-
-            WebMaven_Log::write("WebMaven: Menu '{$name}' created with " . count($added_items) . " items, " . count($skipped_items) . " skipped");
         }
 
         // Assign menu to theme location if specified
@@ -2220,7 +2410,6 @@ class WebMaven_WordPress_Commands {
             $registered_menus = get_registered_nav_menus();
             if (!isset($registered_menus[$location])) {
                 $available = implode(', ', array_keys($registered_menus));
-                WebMaven_Log::write("WebMaven: Menu location '{$location}' not registered in theme. Available: {$available}");
                 $location_error = "Location '{$location}' not registered. Available: {$available}";
                 $location_assigned = false;
             } else {
@@ -2298,6 +2487,7 @@ class WebMaven_WordPress_Commands {
         if (empty($args['id'])) {
             throw new Exception('id parameter is required');
         }
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s menus');
         
         $menu_id = intval($args['id']);
         $menu = wp_get_nav_menu_object($menu_id);
@@ -2317,14 +2507,18 @@ class WebMaven_WordPress_Commands {
                 wp_delete_post($item->ID, true);
             }
             
-            // Add new items
+            // Add new items (each field cleaned: the label as text, the address as one)
             foreach ($args['items'] as $item) {
-                wp_update_nav_menu_item($menu_id, 0, [
-                    'menu-item-title' => sanitize_text_field($item['title'] ?? ''),
+                $item = is_array($item) ? $item : [];
+                $menu_item_data = [
+                    'menu-item-title' => sanitize_text_field(is_scalar($item['title'] ?? null) ? (string) $item['title'] : ''),
                     'menu-item-url' => isset($item['url']) && is_scalar($item['url']) ? esc_url_raw((string) $item['url']) : '',
-                    'menu-item-type' => sanitize_key($item['type'] ?? 'custom'),
+                    'menu-item-type' => sanitize_key(is_scalar($item['type'] ?? null) ? (string) $item['type'] : 'custom'),
                     'menu-item-status' => 'publish'
-                ]);
+                ];
+                WebMaven_Content_Gate::save(function () use ($menu_id, $menu_item_data) {
+                    return wp_update_nav_menu_item($menu_id, 0, $menu_item_data);
+                });
             }
         }
         
@@ -2338,6 +2532,7 @@ class WebMaven_WordPress_Commands {
         if (empty($args['id'])) {
             throw new Exception('id parameter is required');
         }
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s menus');
         
         $menu_id = intval($args['id']);
         $result = wp_delete_nav_menu($menu_id);
@@ -2394,10 +2589,15 @@ class WebMaven_WordPress_Commands {
         if (empty($args['id'])) {
             throw new Exception('id parameter is required');
         }
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s widgets');
         
         $widget_id = sanitize_text_field($args['id']);
-        
-        // Remove widget from all sidebars
+
+        // A content removal: the widget leaves the widget areas
+        // (sidebars_widgets, WordPress's list of what each area shows, which
+        // the theme's options let an editor of menus and widgets change). Its
+        // settings stay, nothing is written into a widget, and no other
+        // option is touched.
         $sidebars_widgets = get_option('sidebars_widgets', []);
         $removed = false;
         
@@ -2528,6 +2728,7 @@ class WebMaven_WordPress_Commands {
         if (empty($args['options']) || !is_array($args['options'])) {
             throw new Exception('options parameter must be a non-empty array');
         }
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the theme\'s settings');
 
         $requested = [];
         $failed = [];

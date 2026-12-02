@@ -25,7 +25,9 @@ class WebMaven_Realtime {
         // SSE configuration
         register_rest_route('webmaven_wp/v1', '/sse/config', [
             'methods' => 'GET',
-            'permission_callback' => function() { return $this->plugin->current_user_can_use(); },
+            // The chat's stream address: the chat is administrators' only, as
+            // the ticket route that opens the stream (/sse/ticket).
+            'permission_callback' => function() { return $this->plugin->current_user_can_reach_api(); },
             'callback' => [$this, 'get_sse_config'],
         ]);
 
@@ -43,8 +45,14 @@ class WebMaven_Realtime {
         // Note: args are not used here because parameters come from JSON body, not query/URL
         register_rest_route('webmaven_wp/v1', '/backend/agent/sse/execute', [
             'methods' => 'POST',
-            // An agent run spends the owner's metered actions.
-            'permission_callback' => function() { return $this->plugin->current_user_can_reach_api(); },
+            // An agent run spends the owner's metered actions: the spend
+            // checks the proxy makes, the hourly guard among them.
+            'permission_callback' => function() {
+                if (!$this->plugin->current_user_can_spend()) {
+                    return false;
+                }
+                return function_exists('webmaven_wp_spend_guard') ? webmaven_wp_spend_guard('manage_options') : true;
+            },
             'callback' => [$this, 'execute_agent_sse'],
         ]);
 
@@ -128,8 +136,6 @@ class WebMaven_Realtime {
      * This keeps the JWT server-side - only a 30-second single-use ticket is exposed to frontend.
      */
     public function get_sse_ticket(\WP_REST_Request $req) {
-        WebMaven_Log::write('WebMaven WordPress: get_sse_ticket called');
-
         if (!webmaven_wp_site_chat_enabled()) {
             return webmaven_wp_chat_in_dashboard_response();
         }
@@ -137,7 +143,6 @@ class WebMaven_Realtime {
         $api_client = new WebMaven_WP_API_Client();
 
         if (!$api_client->is_configured()) {
-            WebMaven_Log::write('WebMaven WordPress: get_sse_ticket - API client not configured');
             return webmaven_wp_not_connected_response();
         }
 
@@ -145,30 +150,21 @@ class WebMaven_Realtime {
         $json_params = $req->get_json_params();
         $params = $req->get_params();
 
-        // The parameters' names only: their values are the owner's words.
-        WebMaven_Log::write('WebMaven WordPress: get_sse_ticket - params: ' . implode(', ', array_keys(array_merge((array) $json_params, (array) $params))));
-
         // Try JSON params first, then fall back to regular params. The id goes
         // into the API request: plain id characters only (1.2.9).
         $conversation_id = WebMaven_WP_API_Client::path_id($json_params['conversationId'] ?? $params['conversationId'] ?? '');
         $instance_id = isset($json_params['instanceId']) ? sanitize_text_field($json_params['instanceId']) :
                       (isset($params['instanceId']) ? sanitize_text_field($params['instanceId']) : null);
 
-        WebMaven_Log::write('WebMaven WordPress: get_sse_ticket - conversationId: ' . $conversation_id);
-
         if (empty($conversation_id)) {
-            WebMaven_Log::write('WebMaven WordPress: get_sse_ticket - conversationId is missing');
             return new \WP_Error('missing_conversation_id', 'conversationId is required', ['status' => 400]);
         }
 
         // Get ticket from API (server-to-server, using stored JWT)
         $result = $api_client->get_sse_ticket($conversation_id, $instance_id);
 
+        // A refusal goes back to the browser with the API's status.
         if (!$result['success']) {
-            WebMaven_WP_Error_Handler::log_security_event('sse_ticket_failed', array(
-                'error' => $result['error'] ?? 'Unknown error',
-                'conversation_id' => $conversation_id
-            ));
             return new \WP_Error('ticket_failed', $result['error'] ?? 'Failed to get SSE ticket', ['status' => $result['status_code'] ?? 500]);
         }
 

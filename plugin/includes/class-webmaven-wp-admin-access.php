@@ -110,19 +110,6 @@ class WebMaven_WP_Admin_Access {
         ], 409);
     }
 
-    /**
-     * Whether this is a WPMaven-hosted site, whose business comes from its own
-     * deploy, so it never needs setup. Called on activation. It used to write
-     * webmaven_wp_onboarding_completed; the account now says whether a site
-     * has a business (WebMaven_Site_State, which answers 'completed' on a
-     * hosted site with or without a state), so it writes nothing. "Hosted" is
-     * the mail relay's fleet check: registered with WPMaven and recognized as
-     * a fleet site (provision token, WPMAVEN_HOSTED, a *.wpmaven.site home,
-     * or the remembered site-bound marker).
-     */
-    public static function maybe_mark_hosted_onboarding_completed() {
-        return WebMaven_Hosting::is_hosted_site();
-    }
 }
 
 /** True when the chat runs inside WP-admin (the account's features.chat; see WEBMAVEN_WP_SITE_TOKEN_CHAT). */

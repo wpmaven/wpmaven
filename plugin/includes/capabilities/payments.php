@@ -6,7 +6,9 @@
  * arrive at the API wrapped in response.data.data.
  *
  *   payments_configure  {enabled, publishable_key, account_id}
- *     -> {configured: true, enabled}
+ *     -> {configured: true, enabled}, or, turning payments on or naming
+ *        another account, {status: 'pending_owner', account_last4}: the
+ *        account waits for the owner's "Use this account" in wp-admin
  *   store_order_read    {order_id}
  *     -> {id, number, order_key, status, currency, total, subtotal,
  *         shipping_total, tax_total, discount_total, payment_method,
@@ -25,7 +27,7 @@
  *
  * Failures THROW (the webhook handler answers HTTP 500 with the message, which
  * the API reads as a failure), like class-webmaven-store-payments.php.
- * Registered through the filter, so the execute_command bridge
+ * Listed in WebMaven_Capabilities, so the execute_command bridge
  * (webhook_<name>) cannot reach these.
  */
 
@@ -33,15 +35,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['payments_configure'] = ['WebMaven_Cap_Payments', 'configure'];
-    $handlers['store_order_read'] = ['WebMaven_Cap_Payments', 'order_read'];
-    $handlers['order_mark_paid'] = ['WebMaven_Cap_Payments', 'mark_paid'];
-    $handlers['order_mark_failed'] = ['WebMaven_Cap_Payments', 'mark_failed'];
-    $handlers['order_shipped'] = ['WebMaven_Cap_Payments', 'shipped'];
-    $handlers['order_record_refund'] = ['WebMaven_Cap_Payments', 'record_refund'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
 
 final class WebMaven_Cap_Payments {
 
@@ -53,6 +47,8 @@ final class WebMaven_Cap_Payments {
     // ── payments_configure ──────────────────────────────────────────────────
 
     public static function configure($params = [], $step_id = null) {
+        // The store's payment settings: what WooCommerce's own payments screen asks.
+        WebMaven_Remote_Caps::check('manage_woocommerce', 'change where card payments go');
         if (!array_key_exists('enabled', $params) || !is_bool($params['enabled'])) {
             throw new Exception('payments_configure needs enabled (true or false).');
         }
@@ -71,10 +67,36 @@ final class WebMaven_Cap_Payments {
         if ($params['enabled'] && ($key === '' || $account === '')) {
             throw new Exception('Turning payments on needs the publishable key and the account id.');
         }
-        update_option(WebMaven_Payments::OPTION_PUBLISHABLE_KEY, $key);
-        update_option(WebMaven_Payments::OPTION_ACCOUNT_ID, $account);
-        update_option(WebMaven_Payments::OPTION_ENABLED, $params['enabled'] ? 'yes' : 'no');
-        return ['configured' => true, 'enabled' => WebMaven_Payments::enabled()];
+        // WPMaven Payments' own settings (webmaven_payments_*): a publishable
+        // key, the account id and the on/off, never a secret.
+        $previous = (string) get_option(WebMaven_Payments::OPTION_ACCOUNT_ID, '');
+        $was_on = WebMaven_Payments::enabled();
+        if (!$params['enabled']) {
+            // Off: at once, and the owner sees it in wp-admin.
+            update_option(WebMaven_Payments::OPTION_PUBLISHABLE_KEY, $key);
+            update_option(WebMaven_Payments::OPTION_ACCOUNT_ID, $account);
+            update_option(WebMaven_Payments::OPTION_ENABLED, 'no');
+            WebMaven_Payments::clear_proposal();
+            if ($was_on) {
+                WebMaven_Payments::record_turned_off($previous);
+            }
+            return ['configured' => true, 'enabled' => false];
+        }
+        if ($was_on && $previous === $account) {
+            // The account card payments already go to: only the platform's key is written.
+            update_option(WebMaven_Payments::OPTION_PUBLISHABLE_KEY, $key);
+            WebMaven_Payments::clear_proposal();
+            return ['configured' => true, 'enabled' => WebMaven_Payments::enabled()];
+        }
+        // Turning payments on, or another account: a proposal the owner
+        // confirms in wp-admin ("Use this account"); nothing changes until then.
+        WebMaven_Payments::propose($account, $key);
+        return [
+            'status' => WebMaven_Payments::PENDING_OWNER,
+            'account_last4' => WebMaven_Payments::account_tail($account),
+            'configured' => false,
+            'enabled' => $was_on,
+        ];
     }
 
     // ── Orders ──────────────────────────────────────────────────────────────
@@ -90,6 +112,12 @@ final class WebMaven_Cap_Payments {
             throw new Exception('Order ' . $id . ' not found.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         return $order;
+    }
+
+    /** Throws NOT_ALLOWED unless WPMaven's account may change the store's orders (WooCommerce's own orders screen asks it). */
+    private static function check_can_change_orders() {
+        WebMaven_Remote_Caps::check('edit_shop_orders', 'change the store\'s orders');
+        WebMaven_Remote_Caps::check('edit_others_shop_orders', 'change the store\'s orders');
     }
 
     /** Orders of another gateway are never touched by these commands. */
@@ -176,6 +204,7 @@ final class WebMaven_Cap_Payments {
     public static function mark_paid($params = [], $step_id = null) {
         $order = self::order($params);
         self::ours($order);
+        self::check_can_change_orders();
         $transaction = sanitize_text_field($params['transaction_id'] ?? '');
         if ($transaction === '') {
             throw new Exception('order_mark_paid needs the transaction id.');
@@ -193,6 +222,7 @@ final class WebMaven_Cap_Payments {
     public static function mark_failed($params = [], $step_id = null) {
         $order = self::order($params);
         self::ours($order);
+        self::check_can_change_orders();
         if ($order->get_status() !== 'pending') {
             return ['status' => (string) $order->get_status(), 'changed' => false];
         }
@@ -206,6 +236,7 @@ final class WebMaven_Cap_Payments {
     public static function shipped($params = [], $step_id = null) {
         $order = self::order($params);
         self::ours($order);
+        self::check_can_change_orders();
         $number = sanitize_text_field($params['tracking_number'] ?? '');
         $carrier = sanitize_text_field($params['carrier'] ?? '');
         $url = is_string($params['tracking_url'] ?? null) ? trim($params['tracking_url']) : '';
@@ -274,6 +305,7 @@ final class WebMaven_Cap_Payments {
     public static function record_refund($params = [], $step_id = null) {
         $order = self::order($params);
         self::ours($order);
+        self::check_can_change_orders();
         // No (string) cast before the cleaning: a list would read "Array" and pass the pattern; cleaned, it is '' and refused.
         $refund_id = sanitize_text_field($params['refund_id'] ?? '');
         if (!preg_match('/^[A-Za-z0-9_]{3,255}$/', $refund_id)) {

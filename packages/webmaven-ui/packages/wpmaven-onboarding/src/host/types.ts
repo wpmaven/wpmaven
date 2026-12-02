@@ -341,15 +341,21 @@ export interface WizardSlots {
   SaveBusiness?: ComponentType<WizardSaveBusinessProps> | null;
 }
 
-/** When the wizard offers to save the business (WizardSlots.SaveBusiness): while it builds, or finished. */
-export type WizardSaveMoment = 'building' | 'ready';
+/**
+ * When the wizard offers to save the business (WizardSlots.SaveBusiness):
+ * while it builds, finished, or while the style step makes the visitor's
+ * styles (since 0.9.0, on an API that shows them as they come; the slot's
+ * words for it are SAVE_CARD_COPY.title.styles and .line.styles, and once
+ * saved .savedStylesLine / .savedStylesLineTo, as .savedLine while it builds).
+ */
+export type WizardSaveMoment = 'building' | 'ready' | 'styles';
 
 /** Where the wizard draws it: a card in the step column (computer), or the body of its bottom sheet (phone). */
 export type WizardSaveLayout = 'card' | 'sheet';
 
 /** What the wizard gives WizardSlots.SaveBusiness. */
 export interface WizardSaveBusinessProps {
-  /** building: the business is being built (its link is emailed when it is ready). ready: the business is finished. */
+  /** building: the business is being built (its link is emailed when it is ready). ready: the business is finished. styles: its styles are being made (an email says when they are ready). */
   moment: WizardSaveMoment;
   layout: WizardSaveLayout;
   /** Saved through it in this wizard: draw the saved state. `email`: the account's address, when the host said it. */

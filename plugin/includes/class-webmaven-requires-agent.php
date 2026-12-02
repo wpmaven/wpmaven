@@ -1,14 +1,18 @@
 <?php
 /**
- * What this edition answers to an action it does not run.
+ * What this plugin answers to an action of WPMaven Agent's.
  *
- * WPMaven (the WordPress.org edition) never writes or runs code on the site,
- * never installs, updates or switches plugins, themes or WordPress, never
- * changes security settings, the site's addresses or search visibility,
- * never restores a backup, never runs raw SQL writes, and never calls other
- * plugins as an administrator. The signed webhook and execute_command answer
- * these names with REQUIRES_AGENT, which the API turns into a sentence for
- * the owner instead of a failure.
+ * NAMES lists the actions and commands of WPMaven Agent, a separate plugin:
+ * changing the site's files and code, plugins, themes and users, updates,
+ * security settings, backups and restores, the site's addresses, other
+ * plugins' payment gateways and APIs, and direct database work. This plugin
+ * runs none of them. This plugin's own code writes the database only through
+ * WordPress's and WooCommerce's functions and APIs, except for its own
+ * messages tables. Its signed route and execute_command answer each of
+ * these names, and any other name shaped like WordPress's REST API's
+ * (REST_VERBS) that it does not run itself, with REQUIRES_AGENT (HTTP 501),
+ * which WPMaven's service turns into a sentence for the owner instead of a
+ * failure.
  */
 
 if (!defined('ABSPATH')) {
@@ -36,8 +40,8 @@ final class WebMaven_Requires_Agent extends Exception {
         // A site in several languages, and the live booking calendar.
         'wm_languages_set', 'wm_languages_get', 'wm_language_import', 'wm_languages_check', 'wm_languages_set_main',
         'live_slots_setup',
-        // Updates, security settings and restores: administration of the site.
-        'apply_updates', 'hardening_apply', 'backup_restore',
+        // Updates, security settings, backups and restores: administration of the site.
+        'apply_updates', 'hardening_apply', 'backup_create', 'backup_list', 'backup_restore',
         // Language packs, raw database maintenance, the site's addresses.
         'multilingual_add_languages', 'optimize_database',
         'set_permalink_structure', 'set_permalinks', 'finalize_site',
@@ -56,7 +60,7 @@ final class WebMaven_Requires_Agent extends Exception {
         $name = is_string($name) ? strtolower($name) : '';
         if (in_array($name, self::NAMES, true) || preg_match(self::REST_VERBS, $name)) {
             throw new self(
-                $name . ' needs WPMaven Agent: WPMaven from WordPress.org does not change the site\'s code, its plugins or its themes, and does not update, secure or restore the site. The owner can install WPMaven Agent from their WPMaven dashboard.' // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+                $name . ' needs WPMaven Agent: WPMaven from WordPress.org does not change the site\'s code, its plugins or its themes, and does not update, secure, back up or restore the site. The owner can install WPMaven Agent from their WPMaven dashboard.' // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             );
         }
     }

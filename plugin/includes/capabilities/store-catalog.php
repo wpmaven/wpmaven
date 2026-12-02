@@ -22,7 +22,7 @@
  * key, so the next lookup finds it whatever its name becomes.
  *
  * Failures THROW "CODE: sentence" (NOT_FOUND, NO_STORE, VALIDATION). Never in
- * an answer: the _webmaven_ meta. Registered through the filter, so
+ * an answer: the _webmaven_ meta. Listed in WebMaven_Capabilities, so
  * the execute_command bridge (webhook_<name>) cannot reach these.
  */
 
@@ -32,16 +32,6 @@ if (!defined('ABSPATH')) {
 
 require_once dirname(__DIR__) . '/class-webmaven-hosting.php';
 require_once dirname(__DIR__) . '/class-webmaven-site-mail.php';
-
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['store_context'] = ['WebMaven_Cap_Store_Catalog', 'store_context'];
-    $handlers['store_products_list'] = ['WebMaven_Cap_Store_Catalog', 'products_list'];
-    $handlers['store_categories_list'] = ['WebMaven_Cap_Store_Catalog', 'categories_list'];
-    $handlers['store_floor_sync'] = ['WebMaven_Cap_Store_Catalog', 'floor_sync'];
-    $handlers['store_product_find'] = ['WebMaven_Cap_Store_Catalog', 'product_find'];
-    $handlers['content_posts_list'] = ['WebMaven_Cap_Store_Catalog', 'posts_list'];
-    return $handlers;
-});
 
 final class WebMaven_Cap_Store_Catalog {
 

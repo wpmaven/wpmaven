@@ -17,7 +17,7 @@
  * ^([A-Z_]+):\s*(.*)$ and may show the sentence to the owner): NOT_FOUND,
  * VALIDATION, RATE_LIMITED, MAIL_FAILED, WRITE_FAILED. What the dashboard
  * does shows in a message's timeline under the dashboard's name (actor 0),
- * not under the webhook's administrator. Registered through the filter, so
+ * not under the webhook's administrator. Listed in WebMaven_Capabilities, so
  * the execute_command bridge (webhook_<name>) cannot reach these.
  */
 
@@ -25,23 +25,14 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
+
 if (!class_exists('WebMaven_Leads')) {
     require_once dirname(__DIR__) . '/class-webmaven-leads.php';
 }
 if (!class_exists('WebMaven_Store_Periods')) {
     require_once dirname(__DIR__) . '/class-webmaven-store-periods.php';
 }
-
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['leads_list'] = ['WebMaven_Cap_Leads', 'leads_list'];
-    $handlers['lead_read'] = ['WebMaven_Cap_Leads', 'lead_read'];
-    $handlers['lead_update'] = ['WebMaven_Cap_Leads', 'lead_update'];
-    $handlers['lead_reply'] = ['WebMaven_Cap_Leads', 'lead_reply'];
-    $handlers['leads_export'] = ['WebMaven_Cap_Leads', 'leads_export'];
-    $handlers['lead_delete'] = ['WebMaven_Cap_Leads', 'lead_delete'];
-    $handlers['leads_stats'] = ['WebMaven_Cap_Leads', 'leads_stats'];
-    return $handlers;
-});
 
 final class WebMaven_Cap_Leads {
 
@@ -88,6 +79,7 @@ final class WebMaven_Cap_Leads {
 
     public static function lead_update($params = [], $step_id = null) {
         $p = is_array($params) ? $params : [];
+        self::check_can_write();
         $patch = [];
         if (array_key_exists('status', $p)) {
             $patch['status'] = sanitize_key($p['status']);
@@ -101,6 +93,7 @@ final class WebMaven_Cap_Leads {
 
     public static function lead_reply($params = [], $step_id = null) {
         $p = is_array($params) ? $params : [];
+        self::check_can_write();
         // The subject goes through WebMaven_Leads::line. The body is the owner's
         // plain text as written (reply_text), escaped into the email by reply_html:
         // a tag cleaner would drop the "<b>" or "a < b" the owner typed.
@@ -118,7 +111,14 @@ final class WebMaven_Cap_Leads {
 
     public static function lead_delete($params = [], $step_id = null) {
         $p = is_array($params) ? $params : [];
+        self::check_can_write();
         return WebMaven_Leads::delete(self::lead_id($p));
+    }
+
+    /** Throws NOT_ALLOWED unless WPMaven's account may change, answer and delete messages, as the Messages screen asks. */
+    private static function check_can_write() {
+        WebMaven_Remote_Caps::check(WebMaven_Leads::capability(), 'change, answer or delete the site\'s messages');
+        WebMaven_Remote_Caps::check(WebMaven_Leads::write_capability(), 'change, answer or delete the site\'s messages');
     }
 
     private static function lead_id(array $p) {

@@ -49,13 +49,16 @@ interface ErrorShape {
   };
 }
 
-// The API's two human-check refusals (onboarding.routes.ts), by their codes
-// since the api answers in the page's language (734 A); an older api says
-// them only in English: "Human verification failed. Please complete the
-// check and try again." on analyze, "Verification required. Please complete
-// the human check on the first step." on the later steps. Any other 403
-// ("Access denied") is not the bot check.
-const HUMAN_CHECK_CODES = new Set(['HUMAN_VERIFICATION_FAILED', 'HUMAN_VERIFICATION_REQUIRED']);
+// The API's human-check refusals (onboarding.routes.ts), by their codes
+// since the api answers in the page's language (734 A): no usable answer
+// from the check came with the idea (HUMAN_VERIFICATION_NO_TOKEN, 1468 a),
+// the checking service said no (HUMAN_VERIFICATION_FAILED), a later step
+// before the check was passed (HUMAN_VERIFICATION_REQUIRED). An older api
+// says them only in English: "Human verification failed. Please complete
+// the check and try again." on analyze, "Verification required. Please
+// complete the human check on the first step." on the later steps. Any
+// other 403 ("Access denied") is not the bot check.
+const HUMAN_CHECK_CODES = new Set(['HUMAN_VERIFICATION_NO_TOKEN', 'HUMAN_VERIFICATION_FAILED', 'HUMAN_VERIFICATION_REQUIRED']);
 const HUMAN_CHECK_RE = /human verification|verification required|human check/i;
 
 function seconds(v: unknown): number | null {

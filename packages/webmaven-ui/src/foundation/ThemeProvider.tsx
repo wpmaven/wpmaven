@@ -25,6 +25,8 @@ interface ThemeProviderProps {
   storageKey?: string;
   /** GlobalStyles' fonts: a stylesheet to import, or null when the page loads them itself. */
   fontsHref?: string | null;
+  /** GlobalStyles' scope: the host's container, so the page-wide rules stay inside it. */
+  scope?: string | null;
 }
 
 export const ThemeProvider: React.FC<ThemeProviderProps> = ({
@@ -33,6 +35,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
   defaultTheme = 'light',
   storageKey = 'webmaven-theme',
   fontsHref,
+  scope,
 }) => {
   const [theme, setTheme] = useState<Theme>(() => {
     try {
@@ -59,7 +62,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme }}>
-      <GlobalStyles fontsHref={fontsHref} />
+      <GlobalStyles fontsHref={fontsHref} scope={scope} />
       <GooeyFilters />
       {children}
     </ThemeContext.Provider>

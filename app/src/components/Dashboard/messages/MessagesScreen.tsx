@@ -186,7 +186,8 @@ export default function MessagesScreen() {
       testId="messages-root"
       actions={(
         <>
-          <Button variant="secondary" size="sm" onClick={() => setTool('export')}>Export</Button>
+          {/* Exporting every message, like the settings, is an administrator's (manage_options). */}
+          {caps.messagesSettings && <Button variant="secondary" size="sm" onClick={() => setTool('export')}>Export</Button>}
           {caps.messagesSettings && <Button variant="ghost" size="sm" onClick={() => setTool('settings')}>Settings</Button>}
         </>
       )}

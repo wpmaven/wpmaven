@@ -17,7 +17,3 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['site_state'] = ['WebMaven_Site_State', 'on_push'];
-    return $handlers;
-});

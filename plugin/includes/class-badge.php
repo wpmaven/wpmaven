@@ -61,7 +61,7 @@ class WebMaven_Badge {
             // positioning, never covers content), inherits the site's colors.
             echo '<div class="wpmaven-badge" style="margin:1em auto;padding:8px 12px;text-align:center;font-size:12px;line-height:1.4;opacity:.75;">'
                 . '<a href="' . esc_url(self::BADGE_URL) . '" rel="nofollow noopener" style="color:inherit;text-decoration:underline;">'
-                . esc_html__('Built with WPMaven', 'wpmaven')
+                . esc_html__('Built with WPMaven', 'wpmaven-ai')
                 . '</a></div>' . "\n";
         } catch (\Throwable $e) {
             // Never break a customer site over a badge.

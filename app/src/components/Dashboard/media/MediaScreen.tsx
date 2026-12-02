@@ -7,7 +7,7 @@ import Pagination from '../ui/Pagination';
 import { UploadNote, useMediaUpload } from '../store/shared/MediaPicker';
 import { MEDIA_FIELDS, formatBytes, toMediaRow, type WpMedia } from '../store/shared/media';
 import { useStoreContext } from '../store/shared/storeContext';
-import { Chips, ErrorLine, Loading, StorePage } from '../store/shared/ui';
+import { Chips, ErrorLine, Loading, PlanNote, StorePage } from '../store/shared/ui';
 import { useDebounced } from '../store/shared/useDebounced';
 import { idFrom, useSubPath } from '../store/shared/useSubPath';
 import DescribeImages from './DescribeImages';
@@ -146,6 +146,7 @@ export default function MediaScreen() {
         </>
       )}
     >
+      <PlanNote screen="media" available={writesAvailable} />
       <div
         className={`wm-media ${dragging ? 'wm-media--drop' : ''}`}
         onDragOver={(e) => {

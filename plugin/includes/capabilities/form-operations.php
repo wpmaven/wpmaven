@@ -26,12 +26,5 @@ if (!defined('ABSPATH')) {
 
 require_once __DIR__ . '/../class-webmaven-designed-forms.php';
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['wm_form_sync'] = ['WebMaven_Designed_Forms', 'sync'];
-    $handlers['wm_form_read'] = ['WebMaven_Designed_Forms', 'read'];
-    $handlers['wm_form_settings'] = ['WebMaven_Designed_Forms', 'settings'];
-    return $handlers;
-});
-
 // The theme a site ran before it asked for each form's own anti-spam token.
 add_filter('wpforms_process_antispam', ['WebMaven_Designed_Forms', 'accept_site_token'], 10, 4);

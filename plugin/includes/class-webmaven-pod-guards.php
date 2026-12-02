@@ -616,7 +616,8 @@ final class WebMaven_Pod_Guards {
         if (!is_object($screen) || (string) ($screen->post_type ?? '') !== 'shop_coupon' || !self::store_has_printed_products()) {
             return;
         }
-        echo '<div class="notice notice-info is-dismissible"><p>' . esc_html(self::COUPON_SCREEN_NOTE) . '</p></div>';
+        // COUPON_SCREEN_NOTE's words, written out so they can be translated.
+        echo '<div class="notice notice-info is-dismissible"><p>' . esc_html__('On printed products a coupon takes off less when it would go under the price that covers printing, shipping and fees.', 'wpmaven-ai') . '</p></div>';
     }
 
     private static function store_has_printed_products(): bool {

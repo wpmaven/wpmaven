@@ -2,7 +2,7 @@
  * API service: wraps REST calls to the WebMaven backend.
  */
 
-declare const wmeConfig: {
+declare const wpmavenEditorConfig: {
 	siteUrl: string;
 	restUrl: string;
 	nonce: string;
@@ -116,7 +116,7 @@ export function errorMessageFrom(body: unknown, status: number): string {
  */
 async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
 	// Ensure trailing slash on restUrl.
-	const base = wmeConfig.restUrl.endsWith('/') ? wmeConfig.restUrl : wmeConfig.restUrl + '/';
+	const base = wpmavenEditorConfig.restUrl.endsWith('/') ? wpmavenEditorConfig.restUrl : wpmavenEditorConfig.restUrl + '/';
 	const url = base + endpoint;
 
 	const controller = new AbortController();
@@ -128,7 +128,7 @@ async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise
 			signal: controller.signal,
 			headers: {
 				'Content-Type': 'application/json',
-				'X-WP-Nonce': wmeConfig.nonce,
+				'X-WP-Nonce': wpmavenEditorConfig.nonce,
 				...(options.headers || {}),
 			},
 		});
@@ -162,7 +162,7 @@ async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise
 
 
 export function getSiteUrl(): string {
-	const base = wmeConfig.siteUrl;
+	const base = wpmavenEditorConfig.siteUrl;
 	// Always append webmaven_discover=1 so the discovery script runs in the iframe
 	const url = new URL(base);
 	url.searchParams.set('webmaven_discover', '1');
@@ -170,15 +170,15 @@ export function getSiteUrl(): string {
 }
 
 export function getPostId(): number {
-	return wmeConfig.postId;
+	return wpmavenEditorConfig.postId;
 }
 
 export function getAdminUrl(): string {
-	return wmeConfig.adminUrl || '/wp-admin/';
+	return wpmavenEditorConfig.adminUrl || '/wp-admin/';
 }
 
 export function hasApiKey(): boolean {
-	return wmeConfig.hasApiKey;
+	return wpmavenEditorConfig.hasApiKey;
 }
 
 /* ── SEO ────────────────────────────────────────────────────────────── */

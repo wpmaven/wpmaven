@@ -46,7 +46,7 @@ class WebMaven_Metrics_Registry {
         if (class_exists('AmeliaBooking\\Infrastructure\\WP\\InstallActions\\ActivationAction')) {
             require_once __DIR__ . '/class-amelia-metrics.php';
             $this->adapters['bookings'] = new WebMaven_Amelia_Metrics();
-        } elseif (class_exists('BookingPress') || defined('JEsuspended_BOOKINGPRESS_VERSION')) {
+        } elseif (class_exists('BookingPress') || defined('BOOKINGPRESS_VERSION') || defined('BOOKINGPRESS_DIR')) {
             require_once __DIR__ . '/class-bookingpress-metrics.php';
             $this->adapters['bookings'] = new WebMaven_BookingPress_Metrics();
         } elseif (class_exists('SSA\\Scheduling\\Appointment_Model') || defined('SSA_VERSION')) {

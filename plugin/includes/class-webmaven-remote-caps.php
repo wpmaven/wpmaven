@@ -1,24 +1,21 @@
 <?php
 /**
  * What a call from WPMaven's service may do on the site: a capability limit
- * for the length of the call.
+ * for the length of the call, a second wall behind the account's role.
  *
- * The signed webhook runs as one of the site's administrators, so that
- * WordPress's own checks (editing a page, a product, the menus) pass. While
- * it runs, the administrator's account cannot install, activate, update,
- * delete or edit plugins and themes, update WordPress or its translations,
- * edit files, manage users, upload files of any type, import or export, or
- * manage a network: WordPress refuses each of those whatever the code path
- * (map_meta_cap answers do_not_allow, which also holds for a network's super
- * administrators, and user_has_cap drops the primitive capabilities). The
- * limit goes on before the account is set (wp_set_current_user), since
- * WordPress reads the account's capabilities as soon as it is set, and it
- * holds for every action and command of the call, to the end of the request.
- *
- * Kept: unfiltered_html (designed pages keep the <style> blocks our own
- * cleaning lets through), manage_options (the settings WPMaven's option list
- * allows), edit_theme_options (menus, template parts, global styles),
- * upload_files, and the post, page, product, comment and store capabilities.
+ * The signed webhook runs as WPMaven's own account (WebMaven_Service_Account),
+ * whose role lists what it may do. While a call runs, WordPress also refuses
+ * the account every capability below, whatever its role says and whatever
+ * the code path: the site's settings (manage_options),
+ * unfiltered HTML, installing, activating, updating, deleting or editing
+ * plugins and themes, updating WordPress or its translations, editing files,
+ * every user capability, files of any type, import and export, and a
+ * network's administration. map_meta_cap answers do_not_allow, which also
+ * holds for a network's super administrators, and user_has_cap drops the
+ * primitive capabilities. The limit goes on before the account is set
+ * (wp_set_current_user), since WordPress reads the account's capabilities as
+ * soon as it is set, and it holds for every action and command of the call,
+ * to the end of the request.
  */
 
 if (!defined('ABSPATH')) {
@@ -35,6 +32,10 @@ final class WebMaven_Remote_Caps {
         'install_themes', 'switch_themes', 'update_themes', 'delete_themes', 'edit_themes', 'resume_themes', 'resume_theme',
         // WordPress itself, its translations and its files.
         'update_core', 'update_languages', 'install_languages', 'update_php', 'update_https', 'edit_files',
+        // The site's settings and unfiltered HTML (scripts in content). The
+        // store's own settings (manage_woocommerce) stay the account's, as a
+        // WooCommerce Shop Manager's.
+        'manage_options', 'unfiltered_html',
         // Every user capability.
         'list_users', 'create_users', 'add_users', 'edit_users', 'delete_users', 'promote_users', 'remove_users',
         'edit_user', 'delete_user', 'promote_user', 'remove_user',
@@ -101,6 +102,24 @@ final class WebMaven_Remote_Caps {
 
     public static function is_active(): bool {
         return self::$active;
+    }
+
+    /** The code a handler answers when WPMaven's account may not make the change it was asked for. */
+    const NOT_ALLOWED = 'NOT_ALLOWED';
+
+    /**
+     * Throws "NOT_ALLOWED: sentence" (the "CODE: sentence" shape the API
+     * reads) unless the current user, WPMaven's account during a call, has
+     * $cap, on the object $args name when it is a meta capability (edit_post
+     * and a post id): the capability WordPress's or WooCommerce's own screen
+     * asks for the same change. $what says the change, as "change this
+     * page".
+     */
+    public static function check(string $cap, string $what, ...$args): void {
+        if (!function_exists('current_user_can') || current_user_can($cap, ...$args)) {
+            return;
+        }
+        throw new Exception(self::NOT_ALLOWED . ': WPMaven\'s account may not ' . $what . ' on this site (WordPress asks for the ' . $cap . ' capability, which its role does not have).'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
     }
 
     /** map_meta_cap: a dropped capability, asked or needed, is do_not_allow. */

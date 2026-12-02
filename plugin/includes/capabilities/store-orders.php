@@ -22,7 +22,7 @@
  *
  * Failures THROW "CODE: sentence" (NOT_FOUND, NO_STORE, VALIDATION,
  * STATUS_NOT_ALLOWED, REFUND_NOT_ALLOWED, REFUND_TOO_HIGH, WRITE_FAILED).
- * Registered through the filter, so the execute_command bridge
+ * Listed in WebMaven_Capabilities, so the execute_command bridge
  * (webhook_<name>) cannot reach these.
  */
 
@@ -30,17 +30,11 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
+
 if (!class_exists('WebMaven_Store_Periods')) {
     require_once dirname(__DIR__) . '/class-webmaven-store-periods.php';
 }
-
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['store_orders_list'] = ['WebMaven_Cap_Store_Orders', 'orders_list'];
-    $handlers['store_order_detail'] = ['WebMaven_Cap_Store_Orders', 'order_detail'];
-    $handlers['store_order_update'] = ['WebMaven_Cap_Store_Orders', 'order_update'];
-    $handlers['store_order_refund'] = ['WebMaven_Cap_Store_Orders', 'order_refund'];
-    return $handlers;
-});
 
 final class WebMaven_Cap_Store_Orders {
 
@@ -356,6 +350,7 @@ final class WebMaven_Cap_Store_Orders {
 
     public static function order_update($params = [], $step_id = null) {
         $order = self::order($params['order_id'] ?? null);
+        self::check_can_change_orders();
         $status = $params['status'] ?? null;
         $note = $params['note'] ?? null;
         $shipment = self::shipment_param($params['shipment'] ?? null);
@@ -524,6 +519,7 @@ final class WebMaven_Cap_Store_Orders {
 
     public static function order_refund($params = [], $step_id = null) {
         $order = self::order($params['order_id'] ?? null);
+        self::check_can_change_orders();
         if (WebMaven_Pod_Guards::is_wpmaven_payments($order)) {
             throw self::error('REFUND_NOT_ALLOWED', self::REFUND_HERE_REFUSED); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
@@ -546,6 +542,11 @@ final class WebMaven_Cap_Store_Orders {
         $api_refund = self::boolean($params['api_refund'] ?? false, 'api_refund');
         if ($api_refund && !self::gateway_refunds($order)) {
             throw self::error('REFUND_NOT_ALLOWED', 'This payment method cannot send the money back by itself. Record the refund, then send the money back yourself.');
+        }
+        // Money goes back through the gateway only for an order of the
+        // store's normal flow: a shop order a customer paid.
+        if ($api_refund && (!method_exists($order, 'get_type') || $order->get_type() !== 'shop_order' || !$order->is_paid())) {
+            throw self::error('REFUND_NOT_ALLOWED', 'Only a paid order can have its money sent back by its payment method. Record the refund instead.');
         }
         $line_items = [];
         if ($restock) {
@@ -579,6 +580,12 @@ final class WebMaven_Cap_Store_Orders {
     }
 
     // ── Values ─────────────────────────────────────────────────────────────
+
+    /** Throws NOT_ALLOWED unless WPMaven's account may change the store's orders (WooCommerce's own orders screen asks it). */
+    private static function check_can_change_orders(): void {
+        WebMaven_Remote_Caps::check('edit_shop_orders', 'change the store\'s orders');
+        WebMaven_Remote_Caps::check('edit_others_shop_orders', 'change the store\'s orders');
+    }
 
     private static function require_store(): void {
         if (!function_exists('wc_get_order')) {

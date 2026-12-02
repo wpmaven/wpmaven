@@ -59,8 +59,11 @@ final class WebMaven_Wizard {
         ['PUT', '#^onboarding/business-plan/[A-Za-z0-9_-]{1,64}$#'],
         ['POST', '#^onboarding/store-catalog/[A-Za-z0-9_-]{1,64}$#'],
         ['PUT', '#^onboarding/style/[A-Za-z0-9_-]{1,64}$#'],
+        ['POST', '#^onboarding/style-tiles/[A-Za-z0-9_-]{1,64}$#'],
+        ['PUT', '#^onboarding/style-seeds/[A-Za-z0-9_-]{1,64}$#'],
         ['POST', '#^onboarding/whatsapp-intent/[A-Za-z0-9_-]{1,64}$#'],
         ['POST', '#^onboarding/operate-preview/[A-Za-z0-9_-]{1,64}$#'],
+        ['GET', '#^onboarding/operate-preview/[A-Za-z0-9_-]{1,64}$#'],
         ['POST', '#^onboarding/site-build/[A-Za-z0-9_-]{1,64}$#'],
         ['POST', '#^onboarding/ticket/[A-Za-z0-9_-]{1,64}$#'],
         ['POST', '#^onboarding/publish/[A-Za-z0-9_-]{1,64}$#'],
@@ -338,13 +341,9 @@ final class WebMaven_Wizard {
 
     /**
      * Delete the old wizard's copy of the setup state when it is still
-     * there. Never inside a call WPMaven guards with a before/after check
-     * (the next admin view does it). Answers how many went.
+     * there. Answers how many went.
      */
     public static function retire_legacy_options() {
-        if (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call()) {
-            return 0;
-        }
         if (function_exists('wp_prime_option_caches')) {
             // One read for both on every admin view.
             wp_prime_option_caches(self::LEGACY_OPTIONS);

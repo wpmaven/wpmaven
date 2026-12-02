@@ -259,7 +259,7 @@ class WebMaven_Conversation_Routes {
      * Any other answer goes to the browser with the API's own status (1.2.9):
      * a 401 or 403 used to fall through to a 500 "Unexpected API response".
      */
-    public function get_latest_or_create_conversation(\WP_REST_Request $request = null) {
+    public function get_latest_or_create_conversation(?\WP_REST_Request $request = null) {
         if ($off = $this->chat_off()) {
             return $off;
         }

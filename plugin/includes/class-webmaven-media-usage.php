@@ -60,7 +60,6 @@ final class WebMaven_Media_Usage {
 
     /** The index for this request. */
     private static $memo = null;
-    private static $late = false;
     private static $started = false;
 
     public static function init(): void {
@@ -174,35 +173,13 @@ final class WebMaven_Media_Usage {
     }
 
     private static function store(array $index): void {
-        if (self::guarded()) {
-            return;
-        }
         set_transient(self::TRANSIENT, $index, self::TTL);
-    }
-
-    private static function guarded(): bool {
-        return class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call();
     }
 
     /** A use may have moved: the index is read again next time. */
     public static function invalidate(): void {
         self::$memo = null;
-        if (self::guarded()) {
-            if (!self::$late) {
-                self::$late = true;
-                add_action('shutdown', [__CLASS__, 'invalidate_late'], 1, 0);
-            }
-            return;
-        }
         delete_transient(self::TRANSIENT);
-    }
-
-    /** The end of a request that changed a use inside a guarded call. */
-    public static function invalidate_late(): void {
-        self::$late = false;
-        if (!self::guarded()) {
-            delete_transient(self::TRANSIENT);
-        }
     }
 
     public static function on_meta($meta_id, $object_id, $meta_key): void {

@@ -21,14 +21,14 @@ if (!defined('ABSPATH')) {
  */
 function webmaven_wp_spend_guard($cap = 'edit_posts', $max_per_hour = 60) {
     if (!is_user_logged_in() || !current_user_can($cap)) {
-        return new WP_Error('rest_forbidden', 'You are not allowed to do this.', ['status' => 403]);
+        return new WP_Error('rest_forbidden', __('You are not allowed to do this.', 'wpmaven-ai'), ['status' => 403]);
     }
     $max = (int) apply_filters('webmaven_wp_editor_spend_per_hour', $max_per_hour);
     if ($max <= 0) { return true; }
     $key = 'webmaven_spend_' . get_current_user_id() . '_' . floor(time() / HOUR_IN_SECONDS);
     $n = (int) get_transient($key);
     if ($n >= $max) {
-        return new WP_Error('rest_too_many_requests', 'AI request limit reached for this hour. Please try again later.', ['status' => 429]);
+        return new WP_Error('rest_too_many_requests', __('AI request limit reached for this hour. Please try again later.', 'wpmaven-ai'), ['status' => 429]);
     }
     set_transient($key, $n + 1, HOUR_IN_SECONDS);
     return true;
@@ -68,23 +68,28 @@ if (!function_exists('webmaven_wp_load_env')) {
 // Where WPMaven's service is. The defaults are the live service: a site
 // sets another address with a WEBMAVEN_WP_* constant or environment
 // variable (webmaven_wp_load_env), as a test or development container does.
+// A constant the site already defined (wp-config.php) is kept as it is.
 
 // Server-side PHP requests (oauth, REST calls from the plugin).
-define('WEBMAVEN_WP_API_BASE_URL', webmaven_wp_load_env('API_BASE_URL', 'https://api.wpmaven.ai/api'));
+if (!defined('WEBMAVEN_WP_API_BASE_URL')) {
+    define('WEBMAVEN_WP_API_BASE_URL', webmaven_wp_load_env('API_BASE_URL', 'https://api.wpmaven.ai/api'));
+}
 
 // Browser-side requests (SSE, tracker.js, dashboard handoff).
-define('WEBMAVEN_WP_BROWSER_API_BASE_URL', webmaven_wp_load_env('BROWSER_API_BASE_URL', 'https://api.wpmaven.ai/api'));
+if (!defined('WEBMAVEN_WP_BROWSER_API_BASE_URL')) {
+    define('WEBMAVEN_WP_BROWSER_API_BASE_URL', webmaven_wp_load_env('BROWSER_API_BASE_URL', 'https://api.wpmaven.ai/api'));
+}
 
 // WebSocket base URL for browser connections. Empty → derives from
 // BROWSER_API_BASE_URL.
-define('WEBMAVEN_WP_WEBSOCKET_BASE_URL', webmaven_wp_load_env('WEBSOCKET_BASE_URL', ''));
+if (!defined('WEBMAVEN_WP_WEBSOCKET_BASE_URL')) {
+    define('WEBMAVEN_WP_WEBSOCKET_BASE_URL', webmaven_wp_load_env('WEBSOCKET_BASE_URL', ''));
+}
 
 // Dashboard URL (login handoff, "open in dashboard" links).
-define('WEBMAVEN_WP_DASHBOARD_URL', webmaven_wp_load_env('DASHBOARD_URL', 'https://dashboard.wpmaven.ai'));
-
-// An add-on that must act before the rest of the plugin loads (before
-// WordPress loads any translation) hooks here; nothing else is loaded yet.
-do_action('webmaven_loading');
+if (!defined('WEBMAVEN_WP_DASHBOARD_URL')) {
+    define('WEBMAVEN_WP_DASHBOARD_URL', webmaven_wp_load_env('DASHBOARD_URL', 'https://dashboard.wpmaven.ai'));
+}
 
 // Include required files
 // WP-admin access rules (1.2.9): the chat switch, the dashboard card answer,
@@ -111,9 +116,10 @@ require_once WEBMAVEN_WP_DIR . 'includes/class-marketing-consent.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-user-secrets.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-self-protect.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-admin-guard.php';
-// What stays in the backups folder: the newest archives, no stale staging.
-require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-files.php';
-require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-backup-retention.php';
+// WPMaven's own account, which every call from the service runs as, and how
+// the content those calls write is saved.
+require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-service-account.php';
+require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-content-gate.php';
 // What this edition answers to the abilities it does not run (REQUIRES_AGENT).
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-requires-agent.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-option-allowlist.php';
@@ -158,13 +164,16 @@ require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-payments.php';
 // The store's ways to get paid, read on the site for the Payments screen (1.3.0).
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-store-gateways.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-badge.php';
-// Capabilities: one file per ability, each registering its webhook actions
-// through the webmaven_webhook_action_handlers filter (see
-// WebMaven_Webhook_Handler::capability_handlers). Loaded in name order.
-foreach ((array) glob(WEBMAVEN_WP_DIR . 'includes/capabilities/*.php') as $webmaven_capability_file) {
+// Capabilities: one file per ability. Their webhook actions are the fixed
+// table WebMaven_Capabilities::HANDLERS, which the signed route dispatches.
+// Loaded in name order.
+require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-capabilities.php';
+// glob() answers false when the folder cannot be read: then no file, never require_once false.
+$webmaven_capability_files = glob(WEBMAVEN_WP_DIR . 'includes/capabilities/*.php');
+foreach (is_array($webmaven_capability_files) ? $webmaven_capability_files : [] as $webmaven_capability_file) {
     require_once $webmaven_capability_file;
 }
-unset($webmaven_capability_file);
+unset($webmaven_capability_file, $webmaven_capability_files);
 
 class WebMavenWordPress {
     /** @var WebMavenWordPress|null The one object (WebMavenWordPress::instance()). */
@@ -207,9 +216,17 @@ class WebMavenWordPress {
         $this->proxy = new WebMaven_Proxy($this);
         $this->core_routes = new WebMaven_Core_Routes($this);
         $this->metrics_routes = new WebMaven_Metrics_Routes($this);
+        // What the site shows visitors and crawlers on WPMaven's behalf (the
+        // /llms.txt file, the robots.txt lines, the structured data and the
+        // AI crawlers' visit counts) runs only once an administrator has
+        // connected the site: a site that never connected shows nothing new.
+        $connected = class_exists('WebMaven_Alert_Detector') && WebMaven_Alert_Detector::connected();
+
         // AI discoverability: dynamic /llms.txt + enhanced robots.txt (registers
         // its own frontend hooks; no REST route).
-        $this->ai_discovery = new WebMaven_AI_Discovery();
+        if ($connected) {
+            $this->ai_discovery = new WebMaven_AI_Discovery();
+        }
 
         // Invisible machine-readable AI-content marking (EU AI Act art. 50):
         // every tier, always on, decoupled from the badge. Registers its own
@@ -219,14 +236,18 @@ class WebMavenWordPress {
         // schema.org JSON-LD structured data (Google rich results + LLM grounding):
         // emitted into <head> on every front-end page, deferring to any real SEO
         // plugin. Registers its own frontend hook; no REST route.
-        new WebMaven_Structured_Data();
+        if ($connected) {
+            new WebMaven_Structured_Data();
+        }
         // The description, Open Graph and Twitter tags saved for a page, printed
         // when no SEO plugin prints them (1.3.0).
         WebMaven_SEO_Head::init();
         // AI crawler visits + AI readiness (2026-09-16): counts ChatGPT, Claude,
         // Perplexity and other AI fetchers per day, answers the readiness
         // checklist; the API pulls both through webhook actions.
-        new WebMaven_AI_Crawlers();
+        if ($connected) {
+            new WebMaven_AI_Crawlers();
+        }
 
         // Visible "Built with WPMaven" footer badge: FREE and LAUNCH effective
         // tiers only, decided by the API via the subscription payload and
@@ -274,6 +295,8 @@ class WebMavenWordPress {
         add_action('admin_init', [$this->admin, 'maybe_dismiss_connect_notice']);
         // Once, after a site moved here from the single plugin.
         add_action('admin_notices', [$this->admin, 'moved_notice']);
+        // WPMaven's account removed: said on the Users screen only.
+        add_action('admin_notices', [$this->admin, 'account_missing_notice']);
 
         register_activation_hook(WEBMAVEN_WP_FILE, [$this, 'on_activate']);
         // Deactivated: none of WPMaven's scheduled events stays behind.
@@ -358,11 +381,6 @@ class WebMavenWordPress {
         // Always update to match the current constant to ensure consistency
         update_option('webmaven_wp_api_url', WEBMAVEN_WP_API_BASE_URL);
         update_option('webmaven_wp_settings', array_merge($defaults, (array) $existing));
-
-        WebMaven_WP_Admin_Access::maybe_mark_hosted_onboarding_completed();
-
-        // Activated: other plugins may act on it (webmaven_activated).
-        do_action('webmaven_activated', $this);
     }
 
     public function current_user_can_use() {
@@ -403,16 +421,6 @@ class WebMavenWordPress {
         return $this->current_user_can_reach_api() && current_user_can($cap);
     }
 
-    /** The API's signed calls on the REST route (WebMaven_Webhook_Handler). */
-    public function webhook_handler() {
-        return $this->webhook_handler;
-    }
-
-    /** True or WP_Error: the request carries a valid API signature for this site. */
-    public function verify_api_request(\WP_REST_Request $req) {
-        return $this->webhook_handler->verify_api_request($req);
-    }
-
     /**
      * Permission gate for the two routes the WPMaven API pushes credentials to
      * (/activate and /oauth/callback): neither saves credentials from a caller
@@ -428,13 +436,17 @@ class WebMavenWordPress {
      *     itself. See WebMaven_Link_Guard.
      */
     public function authorize_link_push(\WP_REST_Request $req) {
-        return WebMaven_Link_Guard::authorize($req, [$this, 'verify_api_request']);
+        return WebMaven_Link_Guard::authorize($req, function (\WP_REST_Request $push) {
+            return $this->webhook_handler->verify_api_request($push);
+        });
     }
 
 
     public function register_rest_routes() {
         // The API's signed calls, and the plugin's own check that they reach it.
         $this->webhook_handler->register_routes();
+        // "Allow WPMaven's account" (POST /service-account), administrators only.
+        WebMaven_Service_Account::register_route();
         $this->wizard->register_routes();
         // "Continue in WordPress" (POST /setup/skip), recorded on the account.
         WebMaven_Site_State::register_routes([$this, 'current_user_can_reach_api']);
@@ -447,6 +459,3 @@ class WebMavenWordPress {
 }
 
 new WebMavenWordPress();
-
-// An add-on hooks in from here (webmaven_loaded).
-do_action('webmaven_loaded', WebMavenWordPress::instance());

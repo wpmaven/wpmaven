@@ -1,10 +1,11 @@
 <?php
 /**
- * Which WPMaven runs here, for the API: WPMaven from WordPress.org alone
- * ('wpmaven'), with WPMaven Agent ('wpmaven+agent'), or the single plugin
- * hosted and older sites run ('full'). With what this site cannot do
- * without Agent, so the API's team never offers it here (the tool catalog
- * reads this report from the ping answer).
+ * Which WPMaven runs here, for the API: WPMaven from WordPress.org
+ * ('wpmaven'), or the single plugin hosted and older sites run ('full'),
+ * whose build writes its own name below. With what this plugin cannot do
+ * itself, so the API's team never asks it here (the tool catalog reads this
+ * report from the ping answer). Only this plugin's own facts: no other
+ * plugin changes the report.
  */
 
 if (!defined('ABSPATH')) {
@@ -15,27 +16,27 @@ require_once __DIR__ . '/class-webmaven-requires-agent.php';
 
 final class WebMaven_Edition {
 
-    /** 'wpmaven', 'wpmaven+agent' or 'full' (WPMaven Agent answers webmaven_edition). */
+    /** This build: 'wpmaven', or 'full' in the single plugin's build (build.sh writes it). */
+    const BUILD = 'wpmaven';
+
+    /** 'wpmaven' or 'full'. */
     public static function name(): string {
-        $name = function_exists('apply_filters') ? apply_filters('webmaven_edition', 'wpmaven') : 'wpmaven';
-        return in_array($name, ['wpmaven', 'wpmaven+agent', 'full'], true) ? $name : 'wpmaven';
+        return self::BUILD === 'full' ? 'full' : 'wpmaven';
     }
 
-    public static function has_agent(): bool {
-        return self::name() !== 'wpmaven';
+    /** Whether this is the single plugin, which carries every ability itself. */
+    public static function is_full(): bool {
+        return self::name() === 'full';
     }
 
-    /** The report: edition, Agent's version, and the actions that need Agent here. */
+    /**
+     * The report: which edition runs here, and the actions and commands this
+     * plugin answers with REQUIRES_AGENT (none in the single plugin).
+     */
     public static function report(): array {
-        $agent = self::has_agent();
-        $version = function_exists('apply_filters') ? apply_filters('webmaven_agent_version', null) : null;
         return [
             'edition' => self::name(),
-            'agentVersion' => $agent && is_string($version) && $version !== '' ? $version : null,
-            // Every action and command only WPMaven Agent runs, and whether
-            // names WordPress's REST API takes reach its fallback; empty with Agent.
-            'requiresAgent' => $agent ? [] : array_values(WebMaven_Requires_Agent::NAMES),
-            'restFallback' => $agent,
+            'requiresAgent' => self::is_full() ? [] : array_values(WebMaven_Requires_Agent::NAMES),
         ];
     }
 }

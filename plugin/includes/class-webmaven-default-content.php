@@ -9,9 +9,9 @@
  * site has "Bonjour tout le monde !" at bonjour-tout-le-monde.
  *
  * Untouched, they are not the owner's content: a build replaces them, never
- * parks its own page beside them, and the cleanup after a build removes them
- * (to the trash on a site the owner already runs, for good on a fresh hosted
- * site). Touched (edited since they were created, or the Hello world post
+ * parks its own page beside them, and the cleanup after a build moves them to
+ * the trash when their words are still WordPress's too (removable_kind).
+ * Touched (edited since they were created, or the Hello world post
  * with comments of its own), they are the owner's like anything else.
  *
  * Pure apart from WordPress's own lookups, so a test runs it against
@@ -43,6 +43,62 @@ class WebMaven_Default_Content {
             return null;
         }
         return $kind;
+    }
+
+    /**
+     * The kind of WordPress default this post is when the cleanup after a
+     * build may move it to the trash, or null: untouched (untouched_kind),
+     * and for the Hello world post and the Sample Page their words still
+     * the ones WordPress wrote at the install, the post with no comment of
+     * any status but WordPress's sample one.
+     */
+    public static function removable_kind($post) {
+        $kind = self::untouched_kind($post);
+        if ($kind === self::HELLO_WORLD && !self::only_default_comment((int) $post->ID)) {
+            return null;
+        }
+        if (($kind === self::HELLO_WORLD || $kind === self::SAMPLE_PAGE) && !self::default_words($post, $kind)) {
+            return null;
+        }
+        return $kind;
+    }
+
+    /** WordPress's sample commenter, as wp_install_defaults names it. */
+    const DEFAULT_COMMENTER = 'A WordPress Commenter';
+
+    /** Whether the post has no comment (of any status) but WordPress's sample one, by its commenter's name in English or in the site's language. */
+    public static function only_default_comment(int $post_id): bool {
+        if (!function_exists('get_comments')) {
+            return true;
+        }
+        $comments = (array) get_comments(['post_id' => $post_id, 'status' => 'all', 'number' => 2, 'type' => 'all']);
+        if (count($comments) > 1) {
+            return false;
+        }
+        $names = [self::DEFAULT_COMMENTER, self::wp_words(self::DEFAULT_COMMENTER)];
+        foreach ($comments as $comment) {
+            if (!in_array((string) ($comment->comment_author ?? ''), $names, true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the post's words are the ones WordPress wrote for this default
+     * at the install, in English or in the site's language (compared as
+     * plain text, so the dashboard link of the Sample Page does not count).
+     */
+    public static function default_words($post, string $kind): bool {
+        $key = $kind === self::HELLO_WORLD ? 'hello_words' : 'sample_words';
+        $words = self::plain_words((string) ($post->post_content ?? ''));
+        return $words !== '' && in_array($words, self::strings()[$key] ?? [], true);
+    }
+
+    /** A text's words: tags and entities out, spaces as one. */
+    private static function plain_words(string $html): string {
+        $text = html_entity_decode(preg_replace('/<[^>]*>/', ' ', preg_replace('/<!--.*?-->/s', ' ', $html)), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return trim((string) preg_replace('/[\s\x{00A0}\x{202F}]+/u', ' ', $text));
     }
 
     /**
@@ -208,13 +264,18 @@ class WebMaven_Default_Content {
         static $cache = [];
         $translated = function () {
             return [
-                // WordPress's own words, as it wrote them in the site's language.
+                // WordPress's own words, as it wrote them in the site's language: translate() with WordPress's own
+                // 'default' text domain on purpose: these are WordPress's strings, not
+                // this plugin's, and only WordPress's own translation matches what it
+                // wrote on a site in another language.
                 'hello_title' => function_exists('translate') ? translate('Hello world!', 'default') : 'Hello world!', // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own default content is recognised by WordPress's own translation of its words, which a translation of ours would not match
                 'hello_slug' => function_exists('translate_with_gettext_context') ? translate_with_gettext_context('hello-world', 'Default post slug', 'default') : 'hello-world', // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own default content is recognised by WordPress's own translation of its words, which a translation of ours would not match
                 'sample_title' => function_exists('translate') ? translate('Sample Page', 'default') : 'Sample Page', // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own default content is recognised by WordPress's own translation of its words, which a translation of ours would not match
                 'sample_slug' => function_exists('translate') ? translate('sample-page', 'default') : 'sample-page', // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own default content is recognised by WordPress's own translation of its words, which a translation of ours would not match
                 'privacy_title' => function_exists('translate') ? translate('Privacy Policy', 'default') : 'Privacy Policy', // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own default content is recognised by WordPress's own translation of its words, which a translation of ours would not match
                 'privacy_slug' => function_exists('translate') ? translate('privacy-policy', 'default') : 'privacy-policy', // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own default content is recognised by WordPress's own translation of its words, which a translation of ours would not match
+                'hello_words' => self::plain_words(self::wp_words(self::HELLO_WORDS)),
+                'sample_words' => self::plain_words(implode(' ', array_map([__CLASS__, 'wp_words'], self::SAMPLE_WORDS))),
             ];
         };
         $current = $translated();
@@ -231,6 +292,8 @@ class WebMaven_Default_Content {
             'sample_slug' => 'sample-page',
             'privacy_title' => 'Privacy Policy',
             'privacy_slug' => 'privacy-policy',
+            'hello_words' => self::plain_words(self::HELLO_WORDS),
+            'sample_words' => self::plain_words(implode(' ', self::SAMPLE_WORDS)),
         ]];
         $sets[] = $current;
         // The install used the site's language; this request may run in the
@@ -256,6 +319,28 @@ class WebMaven_Default_Content {
         }
         $cache[$cache_key] = $out;
         return $out;
+    }
+
+    /** The words of WordPress's first post (wp_install_defaults). */
+    const HELLO_WORDS = 'Welcome to WordPress. This is your first post. Edit or delete it, then start writing!';
+
+    /** The words of WordPress's Sample Page, paragraph by paragraph (wp_install_defaults); %s is the dashboard's address. */
+    const SAMPLE_WORDS = [
+        "This is an example page. It's different from a blog post because it will stay in one place and will show up in your site navigation (in most themes). Most people start with an About page that introduces them to potential site visitors. It might say something like this:",
+        "Hi there! I'm a bike messenger by day, aspiring actor by night, and this is my website. I live in Los Angeles, have a great dog named Jack, and I like pi&#241;a coladas. (And gettin' caught in the rain.)",
+        '...or something like this:',
+        'The XYZ Doohickey Company was founded in 1971, and has been providing quality doohickeys to the public ever since. Located in Gotham City, XYZ employs over 2,000 people and does all kinds of awesome things for the Gotham community.',
+        'As a new WordPress user, you should go to <a href="%s">your dashboard</a> to delete this page and create new pages for your content. Have fun!',
+    ];
+
+    /**
+     * One of WordPress's own sentences, in the language loaded now:
+     * translate() with WordPress's own 'default' text domain on purpose, as
+     * these are WordPress's strings, not this plugin's, and only WordPress's
+     * own translation matches what it wrote on a site in another language.
+     */
+    private static function wp_words(string $text): string {
+        return function_exists('translate') ? (string) translate($text, 'default') : $text; // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.NonSingularStringLiteralText, WordPress.WP.I18n.TextDomainMismatch -- WordPress's own default content is recognised by WordPress's own translation of its words, which a translation of ours would not match
     }
 
     private static function slug_in($slug, array $slugs) {

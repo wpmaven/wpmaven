@@ -9,11 +9,27 @@ import BrandMark from '../BrandMark';
 import { siteBrand, nameOr, accountPhrase, type SiteBrand } from '../../utils/brand';
 import { siteChatDashboardUrl } from '../../utils/siteChat';
 import StartChoice, { rememberStartIntent, type StartIntent } from './StartChoice';
+import { ACCOUNT_LINE_TEXT, accountLineText } from '../../utils/serviceAccount';
 
 /** Why Sign In and Create Account are off for anyone but an administrator (1.2.14). */
 export const ADMIN_ONLY_TEXT = 'Only an administrator of this site can connect it to WPMaven.';
 /** The site could not give out a link token. */
 export const LINK_START_FAILED_TEXT = 'We could not start the connection from this site. Reload this page and try again.';
+/**
+ * PHP on this site has no OpenSSL, so the keys the connection needs could
+ * not be kept safe. The plugin says so in /status (connection_reason
+ * 'openssl_missing', administrators only) and refuses /link/start with the
+ * same words (WebMaven_WP_Error_Handler::ENCRYPTION_MISSING).
+ */
+export const OPENSSL_MISSING_TEXT = "WPMaven needs PHP's OpenSSL extension to keep its connection keys safe. Ask your host to turn it on, then connect again.";
+/** The same sentence in the site's brand: the brand's name, or "This plugin" while it is unknown. */
+export function opensslMissingText(b: SiteBrand = siteBrand()): string {
+  if (b.mode === 'wpmaven') return OPENSSL_MISSING_TEXT;
+  const who = b.mode === 'brand' ? b.name : 'This plugin';
+  return `${who} needs PHP's OpenSSL extension to keep its connection keys safe. Ask your host to turn it on, then connect again.`;
+}
+/** The plugin's code for that refusal. */
+export const OPENSSL_MISSING_CODE = 'wpmaven_openssl_missing';
 /**
  * What connecting shares, said before the owner connects (1.2.29). A
  * connected site sends its sales, bookings and form figures every hour
@@ -21,9 +37,13 @@ export const LINK_START_FAILED_TEXT = 'We could not start the connection from th
  * changes the site through the plugin. Visitor statistics and the copy of the
  * store's customers for email campaigns (class-contact-sync.php) are the
  * owner's choice, asked once connected (ChoicesQuestion): the line says so.
+ * The changes run as WPMaven's own account on the site, whose role is
+ * limited to content, media, menus and the store; removing it stops them
+ * (ACCOUNT_LINE_TEXT, utils/serviceAccount.ts).
  */
 export const DATA_NOTICE_TEXT =
-  "Connecting lets WPMaven read and change this site, and send figures such as sales, bookings and form submissions to your WPMaven account for your reports. Visitor statistics and the copy of your store's customers for email campaigns are your choice, asked once you are connected.";
+  "Connecting lets WPMaven read and change this site, and send figures such as sales, bookings and form submissions to your WPMaven account for your reports. Visitor statistics and the copy of your store's customers for email campaigns are your choice, asked once you are connected. "
+  + ACCOUNT_LINE_TEXT;
 export const PRIVACY_POLICY_URL = 'https://wpmaven.ai/privacy-policy.html';
 
 /*
@@ -41,7 +61,7 @@ export function adminOnlyText(b: SiteBrand = siteBrand()): string {
 export function dataNoticeText(b: SiteBrand = siteBrand()): string {
   if (b.mode === 'wpmaven') return DATA_NOTICE_TEXT;
   const who = nameOr('the service that runs this site', b);
-  return `Connecting lets ${who} read and change this site, and send figures such as sales, bookings and form submissions to ${accountPhrase(b)} for your reports. Visitor statistics and the copy of your store's customers for email campaigns are your choice, asked once you are connected.`;
+  return `Connecting lets ${who} read and change this site, and send figures such as sales, bookings and form submissions to ${accountPhrase(b)} for your reports. Visitor statistics and the copy of your store's customers for email campaigns are your choice, asked once you are connected. ${accountLineText(b)}`;
 }
 
 export function headlineText(reconnect: boolean, b: SiteBrand = siteBrand()): string {
@@ -78,6 +98,10 @@ function LoginScreen() {
   // used to open a new account.
   const brand = siteBrand();
   const offerCreate = brand.mode === 'wpmaven';
+  // Connecting cannot work on this host until it has OpenSSL: the buttons
+  // stay off and the screen says what to ask for.
+  const opensslMissing = connectionReason === 'openssl_missing';
+  const shownError = opensslMissing ? opensslMissingText(brand) : error;
 
   // Same-tab navigation, not a popup: the dashboard's success page ends with
   // "Go back to your site" pointing right back at this admin page, so the
@@ -91,6 +115,11 @@ function LoginScreen() {
     setError(null);
     try {
       const link = await api.startLink();
+      if (link && link.code === OPENSSL_MISSING_CODE) {
+        setError(opensslMissingText(brand));
+        setConnecting(false);
+        return;
+      }
       const linkToken = link && link.success && typeof link.linkToken === 'string' ? link.linkToken : '';
       if (!linkToken) {
         throw new Error('The site gave out no link token');
@@ -129,7 +158,7 @@ function LoginScreen() {
     return (
       <StartChoice
         brand={brand}
-        disabled={authLoading || !isAdmin}
+        disabled={authLoading || !isAdmin || opensslMissing}
         onBuild={() => { rememberStartIntent('build'); void handleSignUp('build'); }}
         onManage={() => { rememberStartIntent('manage'); void handleSignUp('manage'); }}
         signedOut={{ onSignIn: handleSignIn, notice }}
@@ -137,8 +166,8 @@ function LoginScreen() {
         {!isAdmin && (
           <p style={{ fontSize: 13, color: 'var(--text-dim)', margin: '18px 0 0', lineHeight: 1.5 }}>{adminOnlyText(brand)}</p>
         )}
-        {error && (
-          <p role="alert" style={{ fontSize: 13, color: 'var(--rose, #e8919f)', margin: '18px 0 0', lineHeight: 1.5 }}>{error}</p>
+        {shownError && (
+          <p role="alert" style={{ fontSize: 13, color: 'var(--rose, #e8919f)', margin: '18px 0 0', lineHeight: 1.5 }}>{shownError}</p>
         )}
       </StartChoice>
     );
@@ -159,7 +188,7 @@ function LoginScreen() {
           <p style={{ fontSize: 14, color: 'var(--text-dim)', margin: 0, lineHeight: 1.6 }}>
             {reconnect
               ? (connectionReason === 'unreadable' ? unreadableText(brand) : reconnectText(brand))
-              : 'Connect your account to unlock AI-powered site management.'}
+              : 'Sign in to connect this site to your account.'}
           </p>
         </div>
 
@@ -176,11 +205,11 @@ function LoginScreen() {
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <Button variant="primary" onClick={handleSignIn} disabled={authLoading || !isAdmin} style={{ width: '100%', justifyContent: 'center', padding: '12px 24px', fontSize: 15 }}>
+            <Button variant="primary" onClick={handleSignIn} disabled={authLoading || !isAdmin || opensslMissing} style={{ width: '100%', justifyContent: 'center', padding: '12px 24px', fontSize: 15 }}>
               Sign In
             </Button>
             {offerCreate && (
-              <Button variant="ghost" onClick={() => void handleSignUp()} disabled={authLoading || !isAdmin} style={{ width: '100%', justifyContent: 'center', padding: '12px 24px', fontSize: 15 }}>
+              <Button variant="ghost" onClick={() => void handleSignUp()} disabled={authLoading || !isAdmin || opensslMissing} style={{ width: '100%', justifyContent: 'center', padding: '12px 24px', fontSize: 15 }}>
                 Create Account
               </Button>
             )}
@@ -189,9 +218,9 @@ function LoginScreen() {
                 {adminOnlyText(brand)}
               </p>
             )}
-            {error && (
+            {shownError && (
               <p role="alert" style={{ fontSize: 13, color: 'var(--rose, #e8919f)', margin: '6px 0 0', lineHeight: 1.5 }}>
-                {error}
+                {shownError}
               </p>
             )}
           </div>

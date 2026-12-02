@@ -5,7 +5,8 @@
  * The WPMaven API sees one principal for this site, the site's own OAuth
  * token, and cannot tell WordPress users apart. Since 1.3.0 every call the
  * plugin makes for a signed-in WordPress user carries X-WPMaven-Actor: a
- * short claim naming the user and their tier, signed with a key derived from
+ * short claim with the user's id and tier (never their login, name or email
+ * address), signed with a key derived from
  * the site's OAuth client secret, bound to the exact method, target and body
  * of that one request, valid two minutes, and single use for writes on the
  * API's side. The API enforces each route's tiers from it.
@@ -24,10 +25,17 @@
  * Format (the API's src/services/site/siteActorClaim.ts, asserted against
  * the shared vector in tests/fixtures/site-actor-vector.json):
  *   header  {"alg":"HS256","typ":"wpm-actor+jwt","kid":<client id>}
- *   payload {"iss","aud":"wpmaven-api","sub","login","tier","wpm","htm","htu","bsh","iat","exp","jti"}
+ *   payload {"iss","aud":"wpmaven-api","sub","tier","htm","htu","bsh","iat","exp","jti"}
  *   key     HMAC-SHA256 keyed with the client secret over "wpmaven/site-actor/v1"
  *   token   b64url(header).b64url(payload).b64url(HMAC-SHA256(key, signing input))
  * JSON with slashes and unicode unescaped, keys in that order.
+ *
+ * Whether the user is the owner's own login or WPMaven support's is the
+ * API's to decide, from the sign-in links it issued and the WordPress user
+ * each one opened: the plugin says nothing of it. The API's answer comes
+ * back on each answer to a signed call (X-WPMaven-Login), and this plugin's
+ * screens show the owner's own decisions from it (login_of); the API checks
+ * them again on each request.
  */
 
 if (!defined('ABSPATH')) {
@@ -43,8 +51,11 @@ final class WebMaven_Actor {
     /** Seconds a claim lives. */
     const LIFETIME = 120;
     const TIERS = ['owner', 'store', 'content'];
-    /** The marker an account made through the owner's WPMaven account carries. */
-    const MARKER_META = '_webmaven_admin_login_created';
+    /** The answer header naming the login the API takes the user for: 'owner', 'staff' or 'none'. */
+    const LOGIN_HEADER = 'x-wpmaven-login';
+
+    /** Where the API's last answer about a user's login is kept, for the screens. */
+    const LOGIN_META = 'webmaven_api_login';
 
     /** The tier of a WordPress user: 'owner', 'store', 'content' or null. */
     public static function tier_for($user) {
@@ -80,26 +91,29 @@ final class WebMaven_Actor {
         return null;
     }
 
-    /** The sign-in marker of an account ('owner' or 'staff', as the account wrote it), else null. */
-    public static function wpm_marker($user_id) {
+    /** The login the API last said this user is ('owner' or 'staff'), else null. */
+    public static function login_of($user_id) {
         if (!function_exists('get_user_meta') || (int) $user_id <= 0) {
             return null;
         }
-        $key = self::MARKER_META;
-        $marker = get_user_meta((int) $user_id, $key, true);
-        return ($marker === 'owner' || $marker === 'staff') ? $marker : null;
+        $login = get_user_meta((int) $user_id, self::LOGIN_META, true);
+        return ($login === 'owner' || $login === 'staff') ? $login : null;
     }
 
-    /** user_login as the claim carries it: [A-Za-z0-9._@+-] only (others become "-"), 60 at most. */
-    public static function login_for($user) {
-        $raw = is_object($user) && isset($user->user_login) ? (string) $user->user_login : '';
-        $clean = @preg_replace('/[^A-Za-z0-9._@+-]/u', '-', $raw);
-        if (!is_string($clean)) {
-            // Not valid UTF-8: byte by byte.
-            $clean = preg_replace('/[^A-Za-z0-9._@+-]/', '-', $raw);
+    /** Keeps the API's answer about the current user's login, from an answer to a signed call. */
+    public static function remember_login($response) {
+        if (!function_exists('wp_remote_retrieve_header') || !function_exists('get_current_user_id') || !function_exists('update_user_meta')) {
+            return;
         }
-        $clean = substr((string) $clean, 0, 60);
-        return $clean !== '' ? $clean : 'user-' . (int) ($user->ID ?? 0);
+        $said = strtolower(trim((string) wp_remote_retrieve_header($response, self::LOGIN_HEADER)));
+        $user_id = (int) get_current_user_id();
+        if ($user_id <= 0 || !in_array($said, ['owner', 'staff', 'none'], true)) {
+            return;
+        }
+        $login = $said === 'none' ? '' : $said;
+        if ((string) get_user_meta($user_id, self::LOGIN_META, true) !== $login) {
+            update_user_meta($user_id, self::LOGIN_META, $login);
+        }
     }
 
     /** The claim key: 32 raw bytes. */
@@ -125,7 +139,7 @@ final class WebMaven_Actor {
     /**
      * Sign a claim.
      *
-     * @param array  $actor  ['sub' => '7', 'login' => 'ana', 'tier' => 'owner', 'wpm' => null]
+     * @param array  $actor  ['sub' => '7', 'tier' => 'owner']
      * @param string $target The path and query exactly as sent, from /api.
      * @param string $body   The exact body bytes ('' for none).
      */
@@ -137,9 +151,7 @@ final class WebMaven_Actor {
             'iss' => (string) $client_id,
             'aud' => self::AUD,
             'sub' => (string) $actor['sub'],
-            'login' => (string) $actor['login'],
             'tier' => (string) $actor['tier'],
-            'wpm' => isset($actor['wpm']) && in_array($actor['wpm'], ['owner', 'staff'], true) ? $actor['wpm'] : null,
             'htm' => strtoupper((string) $method),
             'htu' => (string) $target,
             'bsh' => self::body_hash($body),
@@ -202,11 +214,19 @@ final class WebMaven_Actor {
         if (!is_object($user) || empty($user->ID)) {
             return null;
         }
+        // WPMaven's own account, which a call from the service runs as, and
+        // any user without an email address (a service account) is nobody of
+        // the site's team: what it asks the API is the site's own request,
+        // sent without a claim as a cron push is.
+        if (class_exists('WebMaven_Service_Account') && WebMaven_Service_Account::is_account((int) $user->ID)) {
+            return null;
+        }
+        if (trim((string) ($user->user_email ?? '')) === '') {
+            return null;
+        }
         return [
             'sub' => (string) (int) $user->ID,
-            'login' => self::login_for($user),
             'tier' => $tier,
-            'wpm' => self::wpm_marker((int) $user->ID),
         ];
     }
 

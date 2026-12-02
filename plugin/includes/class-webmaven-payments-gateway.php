@@ -19,7 +19,7 @@ class WebMaven_Payments_Gateway extends WC_Payment_Gateway {
     public function __construct() {
         $this->id = WebMaven_Payments::GATEWAY_ID;
         $this->method_title = 'WPMaven Payments';
-        $this->method_description = 'Card and wallet payments processed by Stripe, paid out to the business. ' . self::turned_on_text();
+        $this->method_description = __('Card and wallet payments processed by Stripe, paid out to the business.', 'wpmaven-ai') . ' ' . self::turned_on_text();
         $this->title = WebMaven_Payments::words('pay_title');
         $this->description = WebMaven_Payments::words('pay_description');
         $this->has_fields = false;
@@ -39,11 +39,12 @@ class WebMaven_Payments_Gateway extends WC_Payment_Gateway {
      */
     public static function turned_on_text() {
         if (!class_exists('WebMaven_Brand') || WebMaven_Brand::is_wpmaven()) {
-            return 'Turned on from the WPMaven dashboard.';
+            return __('Turned on from the WPMaven dashboard.', 'wpmaven-ai');
         }
         return WebMaven_Brand::mode() === WebMaven_Brand::MODE_BRAND
-            ? sprintf('Turned on from the %s dashboard.', WebMaven_Brand::name())
-            : 'Turned on from your dashboard.';
+            /* translators: %s: a partner's brand name */
+            ? sprintf(__('Turned on from the %s dashboard.', 'wpmaven-ai'), WebMaven_Brand::name())
+            : __('Turned on from your dashboard.', 'wpmaven-ai');
     }
 
     /** Settings come from the payments_configure command, never from this screen. */

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { GlassCard, Button, Badge, PageHeader } from '@yotako/webmaven-ui';
 import { ChevronDown } from 'lucide-react';
-import { getInstanceId } from '../../../../services/proxyClient';
+import { getInstanceId, pluginRest } from '../../../../services/proxyClient';
 import { useProxyQuery, type ProxyQueryResult } from '../../../../hooks/useProxyQuery';
 import ScreenState from '../../ui/ScreenState';
 import { dashboardLink, useSiteState, wpAdminLinks, type SiteState } from '../../../../utils/siteState';
@@ -36,6 +36,8 @@ export interface PaymentsStatus {
   due: string[];
   dueBy: string | null;
   available: boolean;
+  /** The account can take payments but this site has not confirmed it yet (the owner's "Use this account"). */
+  waitingForOwner?: boolean;
 }
 
 interface Money { currency: string; amountCents: number }
@@ -129,6 +131,10 @@ export function paymentsStateCopy(status: PaymentsStatus, ours = isWpmavenSite()
       return { state: 'disconnected', lines: [`Your Stripe account is no longer linked, so ${ours ? 'WPMaven Payments' : 'card payments'} cannot take payments.`], action: offered ? 'set_up' : null };
     case 'active':
     default:
+      if (status.waitingForOwner) {
+        // The proposal card on this screen asks for it (ProposalCard).
+        return { state: 'waiting_owner', lines: ['Confirm the Stripe account on this screen to start taking card payments.'], action: null };
+      }
       if (!status.chargesEnabled || !status.payoutsEnabled) {
         return {
           state: 'restricted',
@@ -152,6 +158,61 @@ function scheduleWords(s: NonNullable<Extract<Balance, { linked: false }>['sched
     case 'manual': return 'Paid out when you ask for it';
     default: return '';
   }
+}
+
+/** GET webmaven_wp/v1/payments/proposal (the plugin's own route) */
+interface ProposalAnswer {
+  proposal: { account_last4: string; mode: 'live' | 'test'; proposedAt: string } | null;
+}
+
+export const PROPOSAL_COPY = {
+  title: 'Confirm your Stripe account',
+  line: (last4: string) => `Card payments are ready to go to the Stripe account ending ${last4}. Nothing changes on your site until you confirm it.`,
+  test: 'This is a test account: no real money moves.',
+  confirm: 'Use this account',
+  confirming: 'Saving',
+  done: (last4: string) => `Card payments now go to the Stripe account ending ${last4}.`,
+  failed: 'The account could not be confirmed. Try again in a minute.',
+};
+
+/**
+ * The Stripe account WPMaven proposed, for someone who runs the store: card
+ * payments start only when they click "Use this account" (the plugin's own
+ * payments/confirm route, with their session). Nothing shows when none waits.
+ */
+export function ProposalCard({ onConfirmed }: { onConfirmed?: () => void }) {
+  const q = useProxyQuery<ProposalAnswer>('payments/proposal', undefined, { local: true });
+  const [state, setState] = useState<'idle' | 'saving' | 'done' | 'failed'>('idle');
+  const [last4, setLast4] = useState('');
+  if (state === 'done') {
+    return <GlassCard padding="24px" style={CARD}><p data-testid="wm-payments-proposal-done" style={{ fontSize: 14, color: 'var(--text)', margin: 0 }}>{PROPOSAL_COPY.done(last4)}</p></GlassCard>;
+  }
+  const proposal = q.status === 'ready' ? q.data?.proposal ?? null : null;
+  if (!proposal) return null;
+  const confirm = async () => {
+    setState('saving');
+    try {
+      const answer = await pluginRest.post<{ confirmed: boolean; account_last4: string }>('payments/confirm');
+      setLast4(answer?.account_last4 || proposal.account_last4);
+      setState('done');
+      onConfirmed?.();
+    } catch {
+      setState('failed');
+    }
+  };
+  return (
+    <GlassCard padding="24px" style={CARD}>
+      <div data-testid="wm-payments-proposal">
+        <span style={LABEL}>{PROPOSAL_COPY.title}</span>
+        <p style={{ fontSize: 14, color: 'var(--text)', margin: '10px 0 0' }}>{PROPOSAL_COPY.line(proposal.account_last4)}</p>
+        {proposal.mode === 'test' && <p style={{ fontSize: 13, color: 'var(--text-dim)', margin: '6px 0 0' }}>{PROPOSAL_COPY.test}</p>}
+        {state === 'failed' && <p role="alert" style={{ fontSize: 13, color: 'var(--danger, #b42318)', margin: '10px 0 0' }}>{PROPOSAL_COPY.failed}</p>}
+        <div style={{ marginTop: 14 }}>
+          <Button variant="primary" size="sm" onClick={confirm} disabled={state === 'saving'}>{state === 'saving' ? PROPOSAL_COPY.confirming : PROPOSAL_COPY.confirm}</Button>
+        </div>
+      </div>
+    </GlassCard>
+  );
 }
 
 const STATUS_WORDS: Record<string, string> = { paid: 'Paid', pending: 'On its way', in_transit: 'On its way', canceled: 'Cancelled', failed: 'Failed' };
@@ -464,6 +525,8 @@ export default function PaymentsPage() {
   return (
     <div className="wm-main__inner" style={{ padding: '24px', maxWidth: 760, margin: '0 auto' }}>
       <PageHeader title="Payments" style={{ marginBottom: 24 }} />
+
+      {(owner || currentTier() === 'store') && <ProposalCard onConfirmed={status.refetch} />}
 
       {status.status === 'loading' && <div style={CARD}><ScreenState state="loading" label="Loading your payments" /></div>}
       {status.status === 'refused' && <div style={CARD}><ScreenState state="refused" error={status.error} /></div>}

@@ -13,10 +13,11 @@
 import React, { useContext, useState, useRef, useCallback, useEffect, useMemo, ReactNode } from 'react';
 import { localized } from '@yotako/webmaven-ui';
 import { CONTEXT_COPY } from './contextCopy';
+import { STYLE_WAYS_COPY } from '../components/Onboarding/steps/styleWaysCopy';
 import { useHost } from '../../host/HostContext';
 import { OnboardingStateContext } from './onboardingState';
 import type { WizardHost, SiteProfile } from '../../host/types';
-import { isRefusal, needsClarification, needsSuggestions, type GrowthPlan, buildLimitOf, isBuildLimitError, type BuildLimit, type PublishOutcome, type SiteOnboardingSession, type SiteOnboardingState, type SiteCheckResult, type SiteCheckLimit, type SiteBriefAnswer, readCheckLimit, KeepFieldsError, rerollPlanRequiredOf, type RerollState } from '../../api/onboarding';
+import { DRAFT_PROGRESS_TIMEOUT_MS, isRefusal, needsClarification, needsSuggestions, type GrowthPlan, type SeedVibe, type StyleTile, type VibeSample, buildLimitOf, isBuildLimitError, type BuildLimit, type PublishOutcome, type SiteOnboardingSession, type SiteOnboardingState, type SiteCheckResult, type SiteCheckLimit, type SiteBriefAnswer, readCheckLimit, KeepFieldsError, rerollPlanRequiredOf, type RerollState, type OperatePreview } from '../../api/onboarding';
 import { clearStartPlanReturn, readStartPlanReturn, resumeRunFor, returnStepOf, saveStartPlanReturn, type LimitedStep, type ResumeRun, type StartPlanReturn } from '../utils/startPlanReturn';
 import { keptDefaults, keptSiteType, type KeepValues } from '../components/Onboarding/steps/keepCopy';
 import { pendingBusinessIdea } from '../../api/businessIdea';
@@ -24,16 +25,22 @@ import { useWizardApis } from '../wizardApis';
 import { setOperatorCatalog } from '../constants/operators';
 import { bindSession, clearMemory, getUIMemory, rememberUI } from '../utils/onboardingMemory';
 import { initialTheaterState, isTheaterEventType, processTheaterEvent, type TheaterState } from './generationEvents';
+import { COMPLETE_PROGRESS, DRIFT_TICK_MS, driftTick, phaseAnchored, withTiming } from './buildPace';
+import { conceptsPartialOf, mergeConceptsWait, type ConceptsWait } from './conceptsWait';
 import { errorEventRefused } from './sessionStatus';
 import { apiErrorInfo, errorMessage, noAnswer } from '../../shared/errorMessage';
 import { requestProblem, refusalState, REQUEST_PROBLEM, RATE_LIMITED_MESSAGE } from '../../shared/requestProblem';
 import { storeCurrencyRefusalOf } from '../../api/storeCurrency';
 import { isAiStepStopped } from '../../api/aiStep';
 import { STORE_CURRENCY_COPY, currencyName, normalizeCurrencyCode, pricesConvertedLine } from '../../shared/storeCurrencyCopy';
-import type { OnboardingStep, DescribePhase, DesignConcept, OnboardingAnalysis, CodeFile, PageSelection, PluginSelection } from '../types';
+import type { OnboardingStep, DescribePhase, StylePhase, DesignConcept, OnboardingAnalysis, CodeFile, PageSelection, PluginSelection } from '../types';
+import { MAX_STYLE_LIKES } from '../components/Onboarding/stylePhases';
 import type { SiteLanguageAnswer, SiteLanguagesAnswer } from '../../host/types';
 import { questionOpen as siteLanguagesQuestionOpen } from '../components/Onboarding/siteLanguagesCopy';
 import { analysisWithLanguage, pagesWithLanguage } from '../utils/siteLanguageAnswer';
+import type { HumanCheckWidgetState } from '../components/TurnstileWidget';
+import { problemEventName, scriptNeverLoaded, sendWithHumanCheck, waitForHumanToken } from '../utils/humanCheckFlow';
+import { draftResumeOf, mayResumeDraft } from '../utils/draftResume';
 
 /** A later step's refusal, in the visitor's words: the bot check and the
  *  hourly limit read the same as on Analyze, anything else by status. */
@@ -96,6 +103,29 @@ export function prevStepOf(step: OnboardingStep, isCommercial: boolean): Onboard
   const i = STEPS.indexOf(step);
   if (i <= 0) return STEPS[0];
   return STEPS.slice(0, i).reverse().find((s) => isCommercial || s !== 'forecast') ?? STEPS[0];
+}
+
+/** The confirm step's cards: the plan's card only for a business that sells. */
+export function confirmCardCountOf(analysis: { earningModel?: unknown } | null | undefined): number {
+  return analysis?.earningModel ? 5 : 4;
+}
+
+/** The pages and features an analysis suggests, all kept: what the confirm step opens with. */
+export function selectionsOf(analysis: unknown): { pages: PageSelection[]; plugins: PluginSelection[] } {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const anyA = (analysis ?? {}) as any;
+  return {
+    pages: (Array.isArray(anyA.suggestedPages) ? anyA.suggestedPages : [])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .filter((pg: any) => pg && (pg.type || pg.slug))
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((pg: any) => ({ type: pg.type || pg.slug, title: pg.title || pg.type || pg.slug, include: true })),
+    plugins: (Array.isArray(anyA.suggestedPlugins) ? anyA.suggestedPlugins : [])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .filter((pl: any) => pl && pl.slug)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((pl: any) => ({ slug: pl.slug, name: pl.name || pl.slug, include: true })),
+  };
 }
 
 const Ctx = OnboardingStateContext;
@@ -263,7 +293,19 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   );
   // A site's first paint waits for its setup state (GET /onboarding/site-session):
   // a reload during its build or its publish reopens there, not on describe.
-  const [booting, setBooting] = useState(host.identity.mode === 'site');
+  // A draft this browser keeps (1468 a): where it is is asked first
+  // (POST /onboarding/draft-progress), so the visitor who comes back, from
+  // any network, finds the step they left, and describe never flashes first.
+  // Not when back from a plan, nor when this tab started its build (both
+  // reopen below as before), nor when a new idea was carried in.
+  const [draftResumeAsked] = useState(() => mayResumeDraft({
+    draftMode: host.identity.mode === 'draft',
+    sessionId: getSessionId(),
+    backFromPlan: !!planReturn,
+    buildStartedHere: !!getUIMemory().buildStarted,
+    newIdeaCarried: !!pendingBusinessIdea(storage),
+  }));
+  const [booting, setBooting] = useState(host.identity.mode === 'site' || draftResumeAsked);
   // Someone who wrote their idea on the not-found page has already answered
   // the Co-CEO's opening question, so they open on the input rather than being
   // asked again. Decided during render, not in an effect, so the "do you have
@@ -274,6 +316,26 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   const [description, setDescription] = useState(() => planReturn?.description ?? '');
   const [analysis, setAnalysis] = useState<OnboardingAnalysis | null>(() => (planReturn?.analysis as OnboardingAnalysis | null | undefined) ?? null);
   const [designConcepts, setDesignConcepts] = useState<DesignConcept[]>([]);
+  // The style step's ways in (StylePhase): the designer's question, then on
+  // the guided path a feel (undefined until chosen, null for "not sure") and
+  // the liked tiles, before the concepts.
+  // Back from a plan on the style step (a limit stopped its directions, or
+  // other directions were asked for), the owner had chosen already: the
+  // concepts again, never the question.
+  const [stylePhase, setStylePhase] = useState<StylePhase>(() => (planReturn?.step === 'style' ? 'concepts' : 'mode'));
+  // The way the owner took last ('surprise' | 'guided'); null before the first choice.
+  const [styleMode, setStyleMode] = useState<'surprise' | 'guided' | null>(null);
+  const [styleVibe, setStyleVibe] = useState<SeedVibe | null | undefined>(undefined);
+  const [styleVibes, setStyleVibes] = useState<VibeSample[]>([]);
+  const [styleTiles, setStyleTiles] = useState<StyleTile[]>([]);
+  const [styleRound, setStyleRound] = useState(0);
+  // The liked tiles themselves, in the order liked: they stay on screen across
+  // "Show me others", so a like can be taken back when a better one shows up.
+  const [styleLikedTiles, setStyleLikedTiles] = useState<StyleTile[]>([]);
+  const styleLikes = useMemo(() => styleLikedTiles.map((t) => t.id), [styleLikedTiles]);
+  const [isLoadingTiles, setIsLoadingTiles] = useState(false);
+  const [isSavingStyle, setIsSavingStyle] = useState(false);
+  const [styleNotice, setStyleNotice] = useState<string | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [selectedDesignSystem, setSelectedDesignSystem] = useState<any>(null);
   const [previewDesignConcept, setPreviewDesignConcept] = useState<DesignConcept | null>(null);
@@ -289,6 +351,9 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   const [pickedSuggestion, setPickedSuggestion] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isLoadingConcepts, setIsLoadingConcepts] = useState(false);
+  // The style step's wait, style by style, when the API says how far it got
+  // (conceptsWait.ts); null otherwise, and the step waits as it always did.
+  const [conceptsWait, setConceptsWait] = useState<ConceptsWait | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isLoadingPlan, setIsLoadingPlan] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -327,6 +392,17 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   }, []);
   // Bumped to make the widget run a fresh check (TurnstileWidget resetKey).
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  // Where the check stands, as the widget tells it (1468 a): read by the
+  // wait before an idea is sent, and by the reason a check did not finish.
+  const humanCheckStateRef = useRef<HumanCheckWidgetState>({ kind: 'script_loading' });
+  const setHumanCheckState = useCallback((state: HumanCheckWidgetState) => { humanCheckStateRef.current = state; }, []);
+  // The line under the idea while it waits on the check: the check shows a
+  // challenge to finish ('challenge'), or the wizard runs it again by itself
+  // ('retrying'). Null otherwise.
+  const [humanCheckNotice, setHumanCheckNotice] = useState<'retrying' | 'challenge' | null>(null);
+  // This draft passed the check (an idea was read, or the API said so when
+  // the draft was reopened): no answer from the check is needed again.
+  const humanPassedRef = useRef(false);
   // The API turned Analyze away: 'human_check' (the bot check said no; the
   // way forward is a fresh check) or a time until which this network is over
   // the hourly limit (the way forward is waiting). Cleared when it no longer
@@ -351,7 +427,19 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   // The STATIC serving of the real site (token-gated multi-page artifacts,
   // set from the stream's preview_ready). The preview ladder is
   // mock picture → this actual site → in-browser WordPress.
-  const [sitePreviewUrl, setSitePreviewUrl] = useState<string | null>(null);
+  const [sitePreviewUrl, setSitePreviewUrlState] = useState<string | null>(null);
+  // The address shown now, for the stream's handler (a preview_ready for the
+  // same address reloads the pane instead).
+  const sitePreviewUrlRef = useRef<string | null>(null);
+  const setSitePreviewUrl = useCallback((next: string | null | ((prev: string | null) => string | null)) => {
+    const value = typeof next === 'function' ? next(sitePreviewUrlRef.current) : next;
+    sitePreviewUrlRef.current = value;
+    setSitePreviewUrlState(value);
+  }, []);
+  // The static site shown is an early draft of the homepage (preview_ready
+  // with draft: true): plain colour blocks where its pictures will go, which
+  // the pane says. The final preview_ready of the stage clears it.
+  const [sitePreviewDraft, setSitePreviewDraft] = useState(false);
   // Bumped (debounced ~3s) each time a page's code window completes, so the
   // static preview remounts and picks up freshly written pages without
   // thrashing on rapid back-to-back pages.
@@ -424,6 +512,17 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   const [marketingTasks, setMarketingTasks] = useState<any[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [projectedReport, setProjectedReport] = useState<any>(null);
+  // Where the team's drafts stand: being made or read ('loading'), here
+  // ('ready'), none came ('none'), or not asked for yet ('idle'). The build
+  // screen shows them while it builds, and says they are on their way.
+  const [operateDrafts, setOperateDraftsState] = useState<'idle' | 'loading' | 'ready' | 'none'>('idle');
+  const operateDraftsRef = useRef<'idle' | 'loading' | 'ready' | 'none'>('idle');
+  const setOperateDrafts = useCallback((next: 'idle' | 'loading' | 'ready' | 'none') => {
+    operateDraftsRef.current = next;
+    setOperateDraftsState(next);
+  }, []);
+  // One per ask for the drafts: an answer to an earlier ask is dropped.
+  const operateAskRef = useRef(0);
   const codeFilesRef = useRef<CodeFile[]>([]);
   const lastCodeCreepRef = useRef(0);
   const previewReloadTimerRef = useRef<number | null>(null);
@@ -484,19 +583,50 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       // A draft the account owns already has its session (ownedDraft).
       if (!ownedDraft()) await onboardingApi.start();
       bindMemory(getSessionId());
-      // The invisible widget may still be minting its token when a fast user
-      // clicks Analyze - give it a few seconds instead of failing the gate.
-      if (humanCheckOn && !turnstileTokenRef.current) {
-        for (let waited = 0; waited < 6000 && !turnstileTokenRef.current; waited += 250) {
-          await new Promise((r) => setTimeout(r, 250));
-        }
-      }
       const text = override ?? description;
+      // The human check (1468 a): a signed-out draft that has not passed it
+      // sends its idea only with the check's answer. The wizard waits for it
+      // (longer while a challenge shows); when none comes, or the API refuses
+      // the one sent, it says "Retrying…", runs the check again by itself
+      // and sends once more; after that, a sentence that says the idea is
+      // fine and Try again. Each check that did not finish is reported with
+      // its reason. A signed-in owner's draft is past the check from its start.
       // The round MUST go back. The server caps at clarifyRound < 1, so
       // omitting it meant every retry arrived as round 0, the cap never
       // engaged, and an unplaceable description was asked the identical
       // question forever with the suggestions branch unreachable.
-      const result = await onboardingApi.analyze(text, turnstileTokenRef.current, round);
+      const checked = await sendWithHumanCheck({
+        needsCheck: humanCheckOn && !humanPassedRef.current && host.identity.mode === 'draft' && host.identity.signedIn !== true,
+        currentToken: () => turnstileTokenRef.current,
+        wait: () => waitForHumanToken({
+          token: () => turnstileTokenRef.current,
+          state: () => humanCheckStateRef.current,
+          onChallenge: () => setHumanCheckNotice('challenge'),
+        }),
+        state: () => humanCheckStateRef.current,
+        send: (token) => onboardingApi.analyze(text, token, round),
+        // The answer is in: the idea is being read, as the screen now says.
+        sending: () => setHumanCheckNotice(null),
+        isHumanRefusal: (e) => requestProblem(e).kind === 'human_check',
+        rerun: () => {
+          setHumanCheckNotice('retrying');
+          setTurnstileToken(null);
+          setTurnstileResetKey((k) => k + 1);
+        },
+        report: (problem, attempt) => trackEvent('onboarding', 'human_check_problem', problemEventName(problem), attempt),
+      });
+      setHumanCheckNotice(null);
+      if (!checked.ok) {
+        // Never the idea's fault: it stays in the box, and the sentence says so.
+        failed = true;
+        setError(scriptNeverLoaded(checked.problem.reason) ? CONTEXT_COPY.humanCheckNotLoaded : CONTEXT_COPY.humanCheckFailed);
+        setHumanCheckFailed(true);
+        trackEvent('onboarding', 'human_check_failed');
+        return;
+      }
+      const result = checked.result;
+      // Read: the API stamped the draft as past the check (or needs none).
+      humanPassedRef.current = true;
       // Read: a limit shown before (a plan started since) no longer stands.
       setBuildLimit(null);
 
@@ -537,14 +667,9 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       // The service layer and _pluginDefs describe the same API payload with two
       // parallel type declarations; bridge them at this boundary.
       setAnalysis(a as unknown as OnboardingAnalysis);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const anyA = a as any;
-      setSelectedPages(((anyA.suggestedPages || []) as any[])
-        .filter((pg) => pg && (pg.type || pg.slug))
-        .map((pg) => ({ type: pg.type || pg.slug, title: pg.title || pg.type || pg.slug, include: true })));
-      setSelectedPlugins(((anyA.suggestedPlugins || []) as any[])
-        .filter((pl) => pl && pl.slug)
-        .map((pl) => ({ slug: pl.slug, name: pl.name || pl.slug, include: true })));
+      const picks = selectionsOf(a);
+      setSelectedPages(picks.pages);
+      setSelectedPlugins(picks.plugins);
       setConfirmStage(0);
       setConfirmMaxConfirmed(0);
       setCurrentStep('confirm');
@@ -563,6 +688,8 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
         return;
       }
       failed = true;
+      // The API asks for the check again: this draft is not past it.
+      if (requestProblem(e).kind === 'human_check') humanPassedRef.current = false;
       const refused = refusalState(e, Date.now(), CONTEXT_COPY.readIdeaFailed, errorMessage);
       setError(refused.message);
       setHumanCheckFailed(refused.humanCheckFailed);
@@ -577,6 +704,7 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
         setTurnstileToken(null);
         setTurnstileResetKey((k) => k + 1);
       }
+      setHumanCheckNotice(null);
       setIsAnalyzing(false);
     }
   }, [description, turnstileToken, setTurnstileToken, humanCheckOn, host, onboardingApi, trackEvent, ownedDraft]);
@@ -672,10 +800,13 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   // the value that has to leave the browser.
   const [forecastScenario, setForecastScenarioState] = useState<string>(() => planReturn?.forecastScenario ?? 'expected');
   const setForecastScenario = useCallback((sc: string) => setForecastScenarioState(sc), []);
-  // The forecast step reveals its sections one Continue at a time; the shell's
-  // footer sign-up CTA stays hidden until the owner has walked through them
-  // all (set true by the last reveal, reset on re-entry).
-  const [forecastRevealDone, setForecastRevealDone] = useState(false);
+  // What the forecast step still holds when "Looks good" is pressed: a figure
+  // typed after "No, change it" and not confirmed. The step says how to use
+  // it (its own confirm control's path), and the shell runs that before the
+  // final save, so the figure and the prices that follow it go out with it.
+  const forecastPendingRef = useRef<(() => void) | null>(null);
+  const setForecastPending = useCallback((apply: (() => void) | null) => { forecastPendingRef.current = apply; }, []);
+  const applyForecastPending = useCallback(() => { forecastPendingRef.current?.(); }, []);
 
   /**
    * Saving the plan: "Looks good" on the forecast step, "Confirm products"
@@ -853,19 +984,32 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
     wizardAliveRef.current = true;
     return () => { wizardAliveRef.current = false; };
   }, []);
+  // The latest load of the directions: an older one's answers no longer draw.
+  const conceptsRunRef = useRef(0);
   const fetchDesignConcepts = useCallback(async (regenerate = false): Promise<ConceptsOutcome> => {
     if (!analysis) return 'skipped';
+    const run = ++conceptsRunRef.current;
     setIsLoadingConcepts(true);
+    setConceptsWait(null);
     setError(null);
     try {
       // A job on the API: the step waits for as long as the
       // server works on the directions (a reload joins the same job), and
-      // stops waiting once the wizard is gone.
+      // stops waiting once the wizard is gone. Each answer of the wait says
+      // which pictures are ready, when the API tells (conceptsWait.ts).
       const { concepts, rerolls: rerollState } = await onboardingApi.designConcepts(
         description,
         analysis.siteType || 'business',
         analysis.industry,
-        { ...(regenerate ? { regenerate: true } : {}), stillWanted: () => wizardAliveRef.current },
+        {
+          ...(regenerate ? { regenerate: true } : {}),
+          stillWanted: () => wizardAliveRef.current,
+          onWorking: (data) => {
+            if (conceptsRunRef.current !== run) return;
+            const partial = conceptsPartialOf(data, (path, query) => host.transport.ticketedUrl(path, query));
+            if (partial) setConceptsWait((prev) => mergeConceptsWait(prev, partial));
+          },
+        },
       );
       setDesignConcepts(concepts as unknown as DesignConcept[]);
       setRerolls(rerollState);
@@ -909,9 +1053,120 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       }
       return 'failed';
     } finally {
-      setIsLoadingConcepts(false);
+      // An older load that ends leaves the newer one waiting on screen.
+      if (conceptsRunRef.current === run) {
+        setIsLoadingConcepts(false);
+        setConceptsWait(null);
+      }
     }
-  }, [analysis, description]);
+  }, [analysis, description, host]);
+
+  // ── The style step's ways in ──────────────────────────────────────────────
+  /** The feel grid and one round of tiles (code only, nothing spent). */
+  const loadStyleTiles = useCallback(async (vibe: SeedVibe | null, round: number) => {
+    setIsLoadingTiles(true);
+    setStyleNotice(null);
+    try {
+      const r = await onboardingApi.styleTiles(vibe, round);
+      setStyleVibes(r.vibes);
+      setStyleTiles(r.tiles);
+      setStyleRound(r.round);
+    } catch (e) {
+      setStyleNotice(onboardingErrorText(e, STYLE_WAYS_COPY.showFailed));
+    } finally {
+      setIsLoadingTiles(false);
+    }
+  }, []);
+
+  /**
+   * The owner's choice saved, then the concepts. A new choice clears the
+   * concepts on screen so the step makes new ones; at the session's reroll
+   * cap the api keeps the last choice, and so do the concepts on screen.
+   */
+  const commitStyleSeeds = useCallback(async (choice: { mode: 'surprise' | 'guided'; vibe?: SeedVibe | null; liked?: string[] }) => {
+    setIsSavingStyle(true);
+    setStyleNotice(null);
+    try {
+      const { changed } = await onboardingApi.saveStyleSeeds(choice);
+      setStyleMode(choice.mode);
+      if (changed) {
+        setDesignConcepts([]);
+        setSelectedDesignSystem(null);
+      }
+      setStylePhase('concepts');
+    } catch (e) {
+      // A new look once the mockups exist is a reroll, and other directions
+      // come with a paid plan: the mockups stay, and the step's
+      // "Show me other directions" opens the host's sheet.
+      const planRequired = rerollPlanRequiredOf(e);
+      if (planRequired) {
+        setRerolls({ allowed: false, left: 0, firstWeekAvailable: planRequired.firstWeekAvailable });
+        trackEvent('onboarding', 'rerolls_plan_required');
+        setStylePhase('concepts');
+        return;
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const res = (e as any)?.response;
+      if (res?.status === 429) {
+        setRerollNotice(typeof res?.data?.error === 'string' && res.data.error
+          ? res.data.error
+          : CONTEXT_COPY.rerollsLimited);
+        setStylePhase('concepts');
+      } else {
+        setStyleNotice(onboardingErrorText(e, STYLE_WAYS_COPY.saveFailed));
+      }
+    } finally {
+      setIsSavingStyle(false);
+    }
+  }, [setRerolls, trackEvent]);
+
+  /** The designer's question: surprise goes straight to the concepts, together opens the feel grid. */
+  const chooseStyleMode = useCallback((mode: 'surprise' | 'guided') => {
+    trackEvent('onboarding', 'style_mode', mode);
+    if (mode === 'guided') {
+      setStylePhase('vibe');
+      return;
+    }
+    void commitStyleSeeds({ mode: 'surprise' });
+  }, [commitStyleSeeds, trackEvent]);
+
+  /** A square of the feel grid, or null for "not sure": its first round of tiles. A new feel starts the likes over. */
+  const chooseStyleVibe = useCallback((vibe: SeedVibe | null) => {
+    trackEvent('onboarding', 'style_vibe', vibe ? `${vibe.energy}-${vibe.register}` : 'not-sure');
+    const same = styleVibe !== undefined && JSON.stringify(styleVibe) === JSON.stringify(vibe);
+    setStyleVibe(vibe);
+    setStylePhase('tiles');
+    if (!same || !styleTiles.length) {
+      setStyleLikedTiles([]);
+      void loadStyleTiles(vibe, 0);
+    }
+  }, [styleVibe, styleTiles.length, loadStyleTiles, trackEvent]);
+
+  /** "Show me others": the next round; the likes stay. */
+  const moreStyleTiles = useCallback(() => {
+    trackEvent('onboarding', 'style_tiles_more', undefined, styleRound + 1);
+    void loadStyleTiles(styleVibe ?? null, styleRound + 1);
+  }, [styleVibe, styleRound, loadStyleTiles, trackEvent]);
+
+  /** A like, or its removal; three at most, one per mockup (a fourth waits for one to go). */
+  const toggleStyleLike = useCallback((tile: StyleTile) => {
+    setStyleLikedTiles((l) => {
+      if (l.some((t) => t.id === tile.id)) return l.filter((t) => t.id !== tile.id);
+      return l.length >= MAX_STYLE_LIKES ? l : [...l, tile];
+    });
+  }, []);
+
+  /** "Continue" under the tiles: the feel and the likes saved, then the concepts. */
+  const confirmStyleLikes = useCallback(() => {
+    trackEvent('onboarding', 'style_tiles_done', undefined, styleLikes.length);
+    void commitStyleSeeds({ mode: 'guided', vibe: styleVibe ?? null, liked: styleLikes });
+  }, [styleVibe, styleLikes, commitStyleSeeds, trackEvent]);
+
+  /** "Surprise me instead", one tap away on every screen of the guided path. */
+  const surpriseInstead = useCallback(() => {
+    trackEvent('onboarding', 'style_mode', 'surprise-instead');
+    void commitStyleSeeds({ mode: 'surprise' });
+  }, [commitStyleSeeds, trackEvent]);
 
   const selectDesignConcept = useCallback((c: DesignConcept) => {
     // `image` (genstudio's full-page mock) rides along so the committed
@@ -991,16 +1246,26 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
               if (eventData.type === 'code' && eventData.data?.done) schedulePreviewReload();
             } else if (eventData.type === 'preview_ready') {
               // The homepage landed: from here the pane shows the ACTUAL
-              // site (multi-page static serving), not the mock picture.
+              // site (multi-page static serving), not the mock picture. It
+              // may land twice: an early draft during the homepage stage
+              // (draft: true, colour blocks where the pictures go), then the
+              // stage's final one. Each one after the first reloads the pane
+              // (debounced, as a finished page does).
               const path = eventData.data?.url;
               if (typeof path === 'string' && path && previewToken) {
-                setSitePreviewUrl(onboardingApi.sitePreviewUrl(path, previewToken));
+                const url = onboardingApi.sitePreviewUrl(path, previewToken);
+                if (sitePreviewUrlRef.current === url) schedulePreviewReload();
+                else setSitePreviewUrl(url);
+                setSitePreviewDraft(eventData.data?.draft === true);
               }
             } else if (eventData.type === 'attach') {
               // A (re)attach replays the journal, including one consolidated
               // code event per file — clear the windows so replayed content
               // doesn't append onto what an earlier connection already wrote.
               if (eventData.data?.replay) codeFilesRef.current = [];
+              // When the build started and how long builds usually take, when
+              // the API says (the build screen's time line).
+              setTheater((prev) => withTiming(prev, eventData.data));
             } else if (eventData.type === 'reconnect') {
               // The API is moving to its updated copy and ends this stream;
               // the build goes on there (2026-10-19). Re-attach at once: no
@@ -1019,8 +1284,9 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
               // readiness effect sets 100 and flips the step.
               setTheater((prev) => ({
                 ...prev,
-                progress: 97,
-                displayProgress: Math.max(prev.displayProgress, 97),
+                ...phaseAnchored(prev, COMPLETE_PROGRESS, Date.now()),
+                progress: COMPLETE_PROGRESS,
+                displayProgress: Math.max(prev.displayProgress, COMPLETE_PROGRESS),
                 progressMessage: CONTEXT_COPY.preparingPreview,
               }));
               const b = eventData.data?.bundle;
@@ -1054,7 +1320,37 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
         };
       };
       open(firstTicket);
-    }), [schedulePreviewReload]);
+    }), [schedulePreviewReload, setSitePreviewUrl]);
+
+  /** The team's drafts, from the operate preview's answer (made now, or read again). True when there is a draft to show. */
+  const applyOperate = useCallback((op: OperatePreview | null | undefined): boolean => {
+    if (!op || typeof op !== 'object') return false;
+    if (op.growthPlan) setGrowthPlan(op.growthPlan);
+    if (op.launchPost?.text) setLaunchPost(op.launchPost);
+    if (op.marketingTasks?.length) setMarketingTasks(op.marketingTasks);
+    if (op.projectedReport) setProjectedReport(op.projectedReport);
+    return !!(op.launchPost?.text || op.marketingTasks?.some((t) => t?.draft));
+  }, []);
+
+  /**
+   * Ask for the team's drafts (the launch post, the first week's tasks):
+   * 'make' them with the build (POST, the model writes them; the API gives
+   * back the copy it saved when there is one), or 'read' those already made
+   * (GET, a reload: nothing new is made, and none is said silently). Never
+   * waited for: the build and its stream go on, and the build screen shows
+   * the drafts once they are here.
+   */
+  const askTeamDrafts = useCallback((how: 'make' | 'read') => {
+    const ask = ++operateAskRef.current;
+    setOperateDrafts('loading');
+    const answer = how === 'make'
+      ? onboardingApi.operatePreview().catch(() => null)
+      : onboardingApi.savedOperatePreview();
+    void answer.then((op) => {
+      if (ask !== operateAskRef.current || !wizardAliveRef.current) return;
+      setOperateDrafts(applyOperate(op) ? 'ready' : 'none');
+    });
+  }, [onboardingApi, applyOperate, setOperateDrafts]);
 
   // style -> generate: the engine builds the picked direction's REAL site.
   // The pane ladder: the concept's mock (instant) → the static serving of the
@@ -1127,15 +1423,25 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
         await saveBusinessPlan();
         await planWritesRef.current;
       }
-      // Kick the engine build; operate-preview (team/report) runs alongside.
-      // A retry keeps the team/report it already has (no second round of
-      // operate calls for the same business).
-      // A new design of a site that already runs launches nothing: no team drafts.
-      const opPromise = retry || resume || redesignWayRef.current ? Promise.resolve(null) : onboardingApi.operatePreview().catch(() => null);
+      // Kick the engine build; the team's drafts (operate-preview) are asked
+      // for alongside and never waited for: the stream opens at once, and the
+      // build screen shows the drafts when they come (about 9 seconds).
+      // A retry keeps the drafts it already has (no second round of
+      // operate calls for the same business); a reload reads the ones made
+      // before (GET, nothing new made); a build an update restarted keeps
+      // what it has. A new design of a site that already runs launches
+      // nothing: no team drafts.
+      const redesignRun = redesignWayRef.current || getUIMemory().siteWay === 'redesign';
+      if (!redesignRun && !restarted) {
+        if (!retry && !resume) askTeamDrafts('make');
+        else if (operateDraftsRef.current === 'idle' || operateDraftsRef.current === 'none') askTeamDrafts('read');
+      }
       const build = await onboardingApi.siteBuild({ retry }).catch(() => null);
       // The build was stopped by an update and started again (a reload
       // after it, too): the one line in the theater.
       if (build?.resumed === true) setBuildRestarted(true);
+      // When it started and how long builds usually take, when the API says.
+      if (build) setTheater((prev) => withTiming(prev, build));
       // A build the API did not start is said at once (the team's drafts are
       // not waited for), and never on the success screen: nothing was built, so nothing is ready or live. The wizard
       // goes back to the step where Generate Site was pressed (the idea, for
@@ -1172,11 +1478,6 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
         setCurrentStep(stoppedOn);
         return;
       }
-      const op = await opPromise;
-      if (op?.growthPlan) setGrowthPlan(op.growthPlan);
-      if (op?.launchPost?.text) setLaunchPost(op.launchPost);
-      if (op?.marketingTasks?.length) setMarketingTasks(op.marketingTasks);
-      if (op?.projectedReport) setProjectedReport(op.projectedReport);
       // A private WordPress site is made for this build (the hosted
       // preview): nothing in-browser starts. Never on the WordPress plugin's
       // own wizard, which ends on the static copy as before.
@@ -1250,7 +1551,7 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       fail(e instanceof Error ? e.message : 'unexpected error');
       setBuildDone(true);
     }
-  }, [selectedDesignSystem, runSiteBuildStream, saveBusinessPlan]);
+  }, [selectedDesignSystem, runSiteBuildStream, saveBusinessPlan, askTeamDrafts]);
 
   // The hosted preview: asked every few seconds until the real site is ready
   // (the pane frames it), unavailable (the static copy stays) or 40 minutes
@@ -1297,6 +1598,18 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
     setCurrentStep((s) => (s === 'whatsapp' ? s : (buildFailedRef.current ? 'generating' : 'success')));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [generationReady]);
+
+  // The shown % moves by itself while the business builds, between the
+  // build's events (buildPace.ts): toward a few points over the last anchor,
+  // never past the next, never back, never 100 before complete. The screen
+  // redraws only when the whole number it shows changes.
+  useEffect(() => {
+    if (!isGenerating || typeof window === 'undefined' || typeof window.setInterval !== 'function') return undefined;
+    const iv = window.setInterval(() => {
+      setTheater((prev) => driftTick(prev, Date.now()));
+    }, DRIFT_TICK_MS);
+    return () => window.clearInterval(iv);
+  }, [isGenerating]);
 
   // Never the success screen over a build that was not started, whatever
   // led there: back to where it was asked for.
@@ -1360,7 +1673,7 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
   }, [onboardingApi]);
 
   // ── Confirm accordion machinery (mirrors the plugin's) ──────────────────
-  const confirmCardCount = analysis?.earningModel ? 5 : 4;
+  const confirmCardCount = confirmCardCountOf(analysis);
   const confirmComplete = confirmMaxConfirmed >= confirmCardCount;
   const confirmAdvance = useCallback(() => {
     setConfirmStage((stage) => {
@@ -1451,10 +1764,10 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       case 'describe': return description.trim().length >= 10;
       case 'confirm': return confirmComplete && !siteLanguagePending;
       case 'forecast': return !isLoadingPlan;
-      case 'style': return !!selectedDesignSystem && !isLoadingConcepts;
+      case 'style': return stylePhase === 'concepts' && !!selectedDesignSystem && !isLoadingConcepts;
       default: return true;
     }
-  }, [currentStep, description, isLoadingPlan, selectedDesignSystem, isLoadingConcepts, confirmComplete, siteLanguagePending]);
+  }, [currentStep, description, isLoadingPlan, selectedDesignSystem, isLoadingConcepts, confirmComplete, siteLanguagePending, stylePhase]);
 
   const noop = useCallback(() => {}, []);
   const asyncNoop = useCallback(async () => {}, []);
@@ -1672,6 +1985,7 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       await onboardingApi.confirm({ keepLook });
       setRedesign((r) => ({ ...r, phase: 'ready', brief: r.brief ? { ...r.brief, keepLook } : r.brief }));
       setDesignConcepts([]);
+      setStylePhase('mode');
       setCurrentStep('style');
     } catch (e) {
       setRedesign((r) => ({ ...r, phase: 'ready', error: errorMessage(e, CONTEXT_COPY.saveChoiceFailed) }));
@@ -1918,6 +2232,9 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       setBuildDone(true);
       setCurrentStep('success');
       void showBuiltPreview(session.id);
+      // The team's drafts made with the build, read again for the summary
+      // (nothing new is made). A new design launches nothing: none to read.
+      if (getUIMemory().siteWay !== 'redesign' && !session.publishOutcome?.designSwitch) askTeamDrafts('read');
       return;
     }
     if (session.hasBuild) {
@@ -1925,7 +2242,7 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
       return;
     }
     if (session.status !== 'completed' && session.status !== 'error') restoreText(true);
-  }, [onboardingApi, bindMemory, showBuiltPreview, startGeneration]);
+  }, [onboardingApi, bindMemory, showBuiltPreview, startGeneration, askTeamDrafts]);
 
   // Once per mount, even where React runs effects twice in development
   // (StrictMode mounts, unmounts and mounts again): the boot's answer is
@@ -1998,6 +2315,56 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
         return;
       }
       const sid = getSessionId();
+      // A draft this browser keeps, reopened where it is (1468 a): the build
+      // when it started, the step the idea reached (the style choice while
+      // its designs are made or once they are, 1630 a), the idea in its box.
+      // No answer in time, or nothing to reopen: the first step, as before.
+      if (draftResumeAsked) {
+        let giveUp: ReturnType<typeof setTimeout> | undefined;
+        const progress = await Promise.race([
+          onboardingApi.draftProgress(),
+          new Promise<null>((r) => { giveUp = setTimeout(() => r(null), DRAFT_PROGRESS_TIMEOUT_MS + 500); }),
+        ]).catch(() => null);
+        clearTimeout(giveUp);
+        if (!mountedRef.current) return;
+        const reopen = draftResumeOf(progress);
+        if (reopen.kind !== 'none' && reopen.humanVerified) humanPassedRef.current = true;
+        if (reopen.kind === 'build') {
+          setBooting(false);
+          void startGeneration({ resume: true });
+          trackEvent('onboarding', 'draft_reopened', 'generating');
+          return;
+        }
+        if (reopen.kind === 'step' || reopen.kind === 'styles') {
+          setDescription(reopen.description);
+          setDescribePhase('describe');
+          setAnalysis(reopen.analysis as unknown as OnboardingAnalysis);
+          const picks = selectionsOf(reopen.analysis);
+          setSelectedPages(picks.pages);
+          setSelectedPlugins(picks.plugins);
+          // Past the confirm step: every card done (Back shows them done, Next goes on).
+          const pastConfirm = reopen.kind === 'styles' || reopen.pastConfirm;
+          setConfirmStage(pastConfirm ? null : 0);
+          setConfirmMaxConfirmed(pastConfirm ? confirmCardCountOf(reopen.analysis) : 0);
+          if (reopen.kind === 'styles') {
+            // Its designs are being made or are made (1630 a): the style
+            // choice, which loads them by itself (StyleSamplerStep); the
+            // start joins that job or answers from the designs made.
+            setStylePhase('concepts');
+            setCurrentStep('style');
+            trackEvent('onboarding', 'draft_reopened', 'style');
+          } else {
+            setCurrentStep(reopen.step);
+            trackEvent('onboarding', 'draft_reopened', reopen.step);
+          }
+        } else if (reopen.kind === 'idea') {
+          setDescription((cur) => (cur.trim() ? cur : reopen.description));
+          setDescribePhase('describe');
+          trackEvent('onboarding', 'draft_reopened', 'describe');
+        }
+        setBooting(false);
+        return;
+      }
       // Back from a plan, the wizard reopened where the visitor was (planReturn).
       if (!sid || !getUIMemory().buildStarted || planReturn) return;
       // A draft the account owns (signed in inside the sheet) is its own
@@ -2040,11 +2407,14 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
     // state
     sessionId: null, currentStep, status: buildFailed ? 'ERROR' : 'DESCRIBING', description, analysis,
     selectedStyle, selectedPages, selectedPlugins, confirmStage, confirmMaxConfirmed,
-    isAnalyzing, isGenerating, isLoadingConcepts,
+    isAnalyzing, isGenerating, isLoadingConcepts, conceptsWait,
     // The generation theater — real SSE-fed state (shared grammar with the
     // plugin's generate stream), spread flat for the ported components.
     ...theater,
-    error, buildRefused, rerollNotice, humanCheckFailed, rateLimitedUntil, turnstileResetKey, designConcepts, selectedDesignSystem, installType: 'fresh' as const,
+    error, buildRefused, rerollNotice, humanCheckFailed, rateLimitedUntil, turnstileResetKey, humanCheckNotice, designConcepts, selectedDesignSystem, installType: 'fresh' as const,
+    // The style step's ways in: surprise, or a feel and liked tiles first.
+    stylePhase, setStylePhase, styleMode, styleVibe, styleVibes, styleTiles, styleRound, styleLikes, styleLikedTiles, isLoadingTiles, isSavingStyle, styleNotice,
+    loadStyleTiles, chooseStyleMode, chooseStyleVibe, moreStyleTiles, toggleStyleLike, confirmStyleLikes, surpriseInstead,
     // Other directions and a stopped build come with a plan.
     rerolls, requestOtherDirections, startPlan,
     // The feasibility gate's two screens.
@@ -2062,9 +2432,9 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
     // Publish here (the WordPress plugin): its state and actions.
     publishHere: host.slots.finishAction === 'publish-here', publish, requestPublish, cancelPublish,
     confirmPublish: runPublish, publishAgain: runPublish, keepAsIs, finishPublished,
-    recap, isCommercial, codeFilesRef, mockPreview, sitePreviewUrl, sitePreviewReloadKey, wpBundleToken, wpBundleZip,
+    recap, isCommercial, codeFilesRef, mockPreview, sitePreviewUrl, sitePreviewDraft, sitePreviewReloadKey, wpBundleToken, wpBundleZip,
     wpPreview, setWpPreview, wpPreviewBeat, wpPreviewError, wpAttempt, failWpPreview, retryWpPreview, buildDone, buildFailed, buildRestarted, predictedPlugins, hostedPreview, hostedPreviewUrl, hostedPreviewEnded, highDemand, buildLimit, growthPlan,
-    launchPost, projectedReport, marketingTasks, waAdvance, whatsappCapture,
+    launchPost, projectedReport, marketingTasks, operateDrafts, waAdvance, whatsappCapture,
     // setters / actions
     setDescription, setSiteName, setSelectedStyle: setSelectedStyle, togglePage, updatePageTitle,
     setSiteSummary, setAnalysisLanguage, applySiteLanguage, applySiteLanguages, siteLanguagesMode, siteLanguagePending, togglePlugin, startSession: asyncNoop, analyzeDescription,
@@ -2075,8 +2445,8 @@ export function OnboardingProvider({ children, onComplete }: { children: ReactNo
     setDescribePhase, setPickedSuggestion, ensureBusinessPlan, setBusinessPlan, editBusinessPlan, saveBusinessPlan,
     changeStoreCurrency, storeCurrencyLocked, storeCurrencyChange,
     forecastScenario, setForecastScenario,
-    forecastRevealDone, setForecastRevealDone,
-    setTurnstileToken, retryHumanCheck,
+    setForecastPending, applyForecastPending,
+    setTurnstileToken, setHumanCheckState, retryHumanCheck,
     setPreviewDesignConcept,
   };
 

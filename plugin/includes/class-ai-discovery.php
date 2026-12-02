@@ -162,7 +162,7 @@ class WebMaven_AI_Discovery {
 
             return implode("\n", $lines) . "\n";
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven: llms.txt build failed: ' . $e->getMessage());
+            WebMaven_Log::write('llms.txt could not be built: ' . $e->getMessage());
             // Minimal but valid fallback.
             return '# ' . ($this->oneline(get_option('blogname')) ?: 'Website') . "\n";
         }

@@ -175,6 +175,14 @@ export type OnboardingStep =
  * path skips straight to 'describe' (an existing site already has a business).
  */
 export type DescribePhase = 'ask' | 'suggest' | 'describe';
+
+/**
+ * Sub-phases of the style step: the Web Designer asks how to choose the look
+ * ('mode'). "Surprise me" goes straight to the concepts; "Let's pick it
+ * together" walks the feel grid ('vibe') and the style tiles ('tiles')
+ * first. 'concepts' is the mockup carousel.
+ */
+export type StylePhase = 'mode' | 'vibe' | 'tiles' | 'concepts';
 export type OnboardingStatus = 'DETECTING' | 'DESCRIBING' | 'ANALYZING' | 'CONFIRMED' | 'STYLING' | 'SELECTING_PAGES' | 'GENERATING' | 'COMPLETED' | 'ERROR';
 
 export type InstallType = 'fresh' | 'existing' | null;

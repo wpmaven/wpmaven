@@ -2,7 +2,7 @@ import React from 'react';
 import { Tabs } from '@yotako/webmaven-ui';
 import { useStoreContext } from './shared/storeContext';
 import { idFrom, useSubPath } from './shared/useSubPath';
-import { ConnectionNote, StorePage } from './shared/ui';
+import { ConnectionNote, PlanNote, StorePage } from './shared/ui';
 import ProductsPanel, { PRODUCT_CHIPS, type ProductChip } from './products/ProductsPanel';
 import ProductEditor from './products/ProductEditor';
 import OrdersPanel, { ORDER_FILTERS, type OrderFilter } from './orders/OrdersPanel';
@@ -68,6 +68,7 @@ export default function StoreScreen() {
       body = (
         <>
           <ConnectionNote available={writesAvailable} />
+          <PlanNote screen="products" available={writesAvailable} />
           <ProductsPanel
             chip={chip}
             onChip={(c) => go(c === 'all' ? ['products'] : ['products', c], { replace: true })}

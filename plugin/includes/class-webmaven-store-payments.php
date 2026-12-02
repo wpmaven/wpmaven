@@ -49,10 +49,8 @@
  * This edition reads the other plugins' gateways and installs, sets up or
  * switches on none: wc_install_gateway, wc_enable_gateway,
  * wc_configure_gateway (the owner's keys into a service's own settings) and
- * wc_disable_gateway answer REQUIRES_AGENT. WPMaven Agent runs them, and
- * turns Stripe's and WooPayments' local methods on once the status finds the
- * account connected (webmaven_gateway_methods_on_connect). WPMaven Payments,
- * the store's own gateway, has its own commands (payments.php).
+ * wc_disable_gateway answer REQUIRES_AGENT. WPMaven Payments, the store's own
+ * gateway, has its own commands (payments.php).
  */
 
 if (!defined('ABSPATH')) {
@@ -180,15 +178,13 @@ final class WebMaven_Store_Payments {
         } catch (\Throwable $e) {
             $live = false;
         }
-        // Stripe's and WooPayments' local methods waiting for this moment are
-        // WPMaven Agent's to turn on (they change the gateway plugin's
-        // settings); this edition only reads.
-        $methods = $live ? apply_filters('webmaven_gateway_methods_on_connect', null, $def['key']) : null;
+        // This edition only reads: it changes no setting of the gateway
+        // plugin (its local payment methods included).
         return $base + [
             'connected' => $live ? 'connected' : 'pending',
             'enabled' => self::gateway_enabled($gateway),
             'plugin_active' => true,
-        ] + ($methods ? ['methods_enabled' => $methods] : []);
+        ];
     }
 
     /**
@@ -337,7 +333,7 @@ final class WebMaven_Store_Payments {
 
     // ── Local payment services (2026-11-16) ─────────────────────────────────
 
-    /** The local services this plugin may set up, by id (data/local-payment-services.json). */
+    /** The local payment services this plugin knows, by id (data/local-payment-services.json): read only, to tell the owner what each one is; setting one up is WPMaven Agent's. */
     public static function local_services() {
         static $services = null;
         if ($services !== null) {

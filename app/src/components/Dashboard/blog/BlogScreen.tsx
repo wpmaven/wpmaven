@@ -8,7 +8,7 @@ import Pagination from '../ui/Pagination';
 import StatusBadge from '../ui/StatusBadge';
 import EditOutcome from '../store/shared/EditOutcome';
 import { useStoreContext } from '../store/shared/storeContext';
-import { ConnectionNote, Chips, Drawer, ErrorLine, Field, Loading, StorePage, shortDate } from '../store/shared/ui';
+import { ConnectionNote, Chips, Drawer, ErrorLine, Field, Loading, PlanNote, StorePage, shortDate } from '../store/shared/ui';
 import { useDebounced } from '../store/shared/useDebounced';
 import { idFrom, useSubPath } from '../store/shared/useSubPath';
 import PostQuickEdit from './PostQuickEdit';
@@ -163,6 +163,7 @@ export default function BlogScreen() {
       actions={<Button variant="primary" size="sm" onClick={() => setCreating(true)} disabled={!writesAvailable}>New post</Button>}
     >
       <ConnectionNote available={writesAvailable} />
+      <PlanNote screen="posts" available={writesAvailable} />
       <div className="wm-store-toolbar">
         <SearchInput aria-label="Search posts" placeholder="Search posts" value={search} onChange={(e) => setSearch(e.target.value)} />
       </div>

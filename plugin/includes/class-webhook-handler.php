@@ -4,6 +4,11 @@
  * The API's signed calls, on the REST route wpmaven/v1/webhook: JWT
  * validation in the route's permission callback, request parsing, the call's
  * capability limit and action dispatch.
+ *
+ * The route runs WPMaven's own code only: the actions of dispatch()'s switch
+ * (ACTIONS), the capability files' fixed table (WebMaven_Capabilities) and
+ * execute_command's own commands. No filter adds an action, a command or a
+ * fallback, and every other name ends before anything runs.
  */
 
 if (!defined('ABSPATH')) exit;
@@ -11,6 +16,7 @@ if (!defined('ABSPATH')) exit;
 require_once __DIR__ . '/class-webmaven-log.php';
 require_once __DIR__ . '/class-webmaven-edition.php';
 require_once __DIR__ . '/class-webmaven-remote-caps.php';
+require_once __DIR__ . '/class-webmaven-capabilities.php';
 
 class WebMaven_Webhook_Handler {
 
@@ -25,11 +31,22 @@ class WebMaven_Webhook_Handler {
     const REST_NAMESPACE = 'wpmaven/v1';
     const REST_ROUTE = '/webhook';
 
-    /** Where the ids of the calls already answered are kept, and for how long. */
+    /**
+     * The ids of the calls already answered: one options row each (the
+     * prefix and the id's sha256), holding when it may go. The transient
+     * earlier releases kept them in is only deleted (uninstall).
+     */
+    const JTI_OPTION_PREFIX = 'webmaven_webhook_jti_';
     const NONCES_TRANSIENT = 'webmaven_webhook_nonces';
     const REPLAY_WINDOW = 900;
 
-    /** The actions dispatch() answers itself (capabilities add theirs by filter). */
+    /**
+     * How far apart the API's clock and the site's may be. A token lives at
+     * most REPLAY_WINDOW past now, plus this; its id is kept as long.
+     */
+    const CLOCK_SKEW = 300;
+
+    /** The actions dispatch() answers itself (the capability files' are WebMaven_Capabilities::HANDLERS). */
     const ACTIONS = [
         'ping', 'get_post_full', 'get_content_summary', 'get_global_styles', 'execute_command',
         'update_theme_option', 'test_functionality',
@@ -38,7 +55,7 @@ class WebMaven_Webhook_Handler {
         'create_page', 'wp_create_page', 'create_post', 'wp_create_post', 'update_post', 'wp_update_post', 'delete_post', 'wp_delete_post',
         'cleanup_default_content', 'create_category', 'create_tag', 'set_featured_image', 'upload_media', 'wp_upload_media',
         'set_site_identity', 'get_site_context', 'get_site_info', 'discover_plugin_details',
-        'set_homepage', 'set_page_on_front', 'set_page_for_posts', 'get_post_revisions', 'backup_create', 'backup_list',
+        'set_homepage', 'set_page_on_front', 'set_page_for_posts', 'get_post_revisions',
         'woocommerce_create_product', 'woocommerce_get_currency', 'woocommerce_is_active', 'woocommerce_list_products',
         'wc_list_payment_gateways', 'wc_gateway_status', 'wc_get_connect_url', 'wc_finalize_gateway',
         'gift_cards_status', 'gift_cards_create_product', 'create_form', 'wp_create_form', 'create_coupon',
@@ -52,13 +69,16 @@ class WebMaven_Webhook_Handler {
     /**
      * rest_api_init: POST wpmaven/v1/webhook, open only to a call the API
      * signed for this site; and GET webmaven_wp/v1/connection-check, for the
-     * plugin's screen (administrators).
+     * plugin's screen (administrators). The token check is this class's own
+     * and is reached only through the route.
      */
     public function register_routes() {
         register_rest_route(self::REST_NAMESPACE, self::REST_ROUTE, [
             'methods' => 'POST',
             'callback' => [$this, 'handle_rest'],
-            'permission_callback' => [$this, 'rest_permission'],
+            'permission_callback' => function ($request) {
+                return $this->rest_permission($request);
+            },
         ]);
         register_rest_route('webmaven_wp/v1', '/connection-check', [
             'methods' => 'GET',
@@ -122,7 +142,7 @@ class WebMaven_Webhook_Handler {
      * carries an id not seen in the last 15 minutes, and the SHA-256 of this
      * very body. True, or a WP_Error the REST API answers with.
      */
-    public function rest_permission($request) {
+    private function rest_permission($request) {
         $token = self::bearer_token([
             $request->get_header('authorization'),
             $request->get_header('x_authorization'),
@@ -138,6 +158,9 @@ class WebMaven_Webhook_Handler {
         $payload = $result['payload'];
         if (!isset($payload['exp']) || !is_numeric($payload['exp'])) {
             return new \WP_Error('webmaven_unauthorized', 'Token has no expiry', ['status' => 401]);
+        }
+        if (!self::lifetime_ok($payload['exp'])) {
+            return new \WP_Error('webmaven_unauthorized', 'Token lives longer than a call may', ['status' => 401]);
         }
         if (!self::audience_matches($payload['aud'] ?? null)) {
             return new \WP_Error('webmaven_unauthorized', 'Token is not for this site', ['status' => 401]);
@@ -170,27 +193,33 @@ class WebMaven_Webhook_Handler {
         return new \WP_REST_Response($answer, $status);
     }
 
+    /** The answer to every call while WPMaven's account is missing (the owner removed it). */
+    const NO_ACCOUNT_CODE = 'NO_SERVICE_ACCOUNT';
+    const NO_ACCOUNT_MESSAGE = 'WPMaven\'s account is not on this site, so WPMaven makes no change here. An administrator can allow it again from the WPMaven screen in WordPress.';
+
     /**
-     * A signed call, once its token passed: as the administrator WPMaven
-     * works through, within the call's capability limit, the action run and
-     * answered as [HTTP status, {success, data}].
+     * A signed call, once its token passed: as WPMaven's own account
+     * (WebMaven_Service_Account), within the call's capability limit, the
+     * action run and answered as [HTTP status, {success, data}].
      */
     private function process(string $body): array {
         // WordPress's permission checks (editing a page, a product, the
-        // menus) need a signed-in user. WebMaven_Admin_Guard::webhook_admin()
-        // is the one definition of this account: the guard protects exactly
-        // the account used here.
-        $admin = WebMaven_Admin_Guard::webhook_admin();
-        if (!$admin) {
-            return self::error(500, 'No administrator user found', 'NO_ADMIN');
+        // menus) need a signed-in user: WPMaven's own account, with its
+        // limited role. Without it (never created, or deleted by the owner,
+        // or no longer in its role) nothing runs: deleting it is the owner's
+        // off switch, and a call never creates it.
+        $account = WebMaven_Service_Account::account();
+        if (!$account) {
+            return self::error(409, self::NO_ACCOUNT_MESSAGE, self::NO_ACCOUNT_CODE);
         }
         // The call's capability limit goes on before the account is set:
         // WordPress reads its capabilities as soon as it is (kses_init).
         WebMaven_Remote_Caps::activate();
-        wp_set_current_user($admin->ID);
+        wp_set_current_user((int) $account->ID);
         // WPMaven is acting from here on: no call may delete or demote the
-        // site's last administrator or this account, whatever path it takes.
-        WebMaven_Admin_Guard::activate('webhook', (int) $admin->ID);
+        // site's last administrator, or change WPMaven's account or its role,
+        // whatever path it takes.
+        WebMaven_Admin_Guard::activate('webhook', (int) $account->ID);
 
         $data = json_decode($body, true);
         if (json_last_error() !== JSON_ERROR_NONE) {
@@ -205,14 +234,11 @@ class WebMaven_Webhook_Handler {
         $action = $data['action'];
         $parameters = $data['parameters'] ?? [];
         $step_id = isset($data['stepId']) && is_scalar($data['stepId']) ? sanitize_text_field((string) $data['stepId']) : null;
-        // Extract trace ID for request correlation
-        $trace_id = isset($_SERVER['HTTP_X_TRACE_ID']) ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_TRACE_ID'])) : wp_generate_uuid4();
 
         // Only a name this site answers reaches dispatch: anything else ends
         // here, as an unknown command, before any handler runs.
         if (!$this->is_known_action($action)) {
             $shown = sanitize_text_field(substr($action, 0, 64));
-            WebMaven_Log::write('WebMaven WordPress: Webhook request for an unknown action: ' . $shown . ', TraceId: ' . $trace_id);
             return self::error(500, 'Unknown command: ' . $shown, 'ACTION_FAILED', ['action' => $shown, 'stepId' => $step_id]);
         }
 
@@ -222,8 +248,7 @@ class WebMaven_Webhook_Handler {
         // also upsert by a stable key (product name or SKU, form name), so a
         // re-apply after the window updates instead of duplicating. Any other
         // action runs each time.
-        $idempotent_actions = ['create_menu', 'create_page', 'create_post', 'upload_theme', 'create_product', 'install_theme_from_url', 'woocommerce_create_product', 'create_form'];
-        if (in_array($action, $idempotent_actions, true)) {
+        if (in_array($action, self::IDEMPOTENT_ACTIONS, true)) {
             $idempotency_key = $this->plugin->wp_commands->generate_action_idempotency_key($action, $parameters);
             $cached_result = get_transient('webmaven_idem_' . $idempotency_key);
             // A cached failure (written before failures stopped being cached)
@@ -233,18 +258,9 @@ class WebMaven_Webhook_Handler {
                 $cached_result = false;
             }
             if ($cached_result !== false) {
-                WebMaven_Log::write("WebMaven: Idempotent action '{$action}' already executed (key: {$idempotency_key})");
                 return [200, ['success' => true, 'data' => array_merge($cached_result, ['idempotent' => true])]];
             }
         }
-
-        // Log webhook request for audit
-        WebMaven_Log::write(sprintf(
-            'WebMaven WordPress: Webhook request - Action: %s, StepId: %s, TraceId: %s',
-            sanitize_text_field($action),
-            $step_id ?? 'none',
-            $trace_id
-        ));
 
         // Route to appropriate action handler
         try {
@@ -254,7 +270,7 @@ class WebMaven_Webhook_Handler {
             // success: handlers report failure by RETURNING { success: false },
             // and a cached failure would be replayed to every retry for 15
             // minutes.
-            if (in_array($action, $idempotent_actions, true) && isset($idempotency_key) && self::is_cacheable_result($result)) {
+            if (in_array($action, self::IDEMPOTENT_ACTIONS, true) && isset($idempotency_key) && self::is_cacheable_result($result)) {
                 set_transient('webmaven_idem_' . $idempotency_key, $result, 15 * MINUTE_IN_SECONDS);
             }
 
@@ -268,10 +284,18 @@ class WebMaven_Webhook_Handler {
             // the owner where to install it, never "the action failed".
             return self::error(501, $e->getMessage(), WebMaven_Requires_Agent::CODE, ['action' => $action, 'stepId' => $step_id]);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven WordPress: Webhook action failed - ' . $e->getMessage());
+            // A refusal ("CODE: sentence") goes back to the API, which tells
+            // the owner. A PHP fault (a TypeError, an undefined function) is
+            // a bug in the site's code or the plugin's: support needs it.
+            if ($e instanceof \Error) {
+                WebMaven_Log::write('the action ' . sanitize_key($action) . ' failed: ' . get_class($e) . ': ' . $e->getMessage());
+            }
             return self::error(500, $e->getMessage(), 'ACTION_FAILED', ['action' => $action, 'stepId' => $step_id]);
         }
     }
+
+    /** The create actions whose retry replays the first success (process()). */
+    const IDEMPOTENT_ACTIONS = ['create_menu', 'create_page', 'create_post', 'woocommerce_create_product', 'create_form'];
 
     /** [status, {success: false, data: {error, code, data?}}], as wp_send_json_error answers. */
     private static function error(int $status, string $message, string $code, ?array $data = null): array {
@@ -283,22 +307,23 @@ class WebMaven_Webhook_Handler {
     }
 
     /**
-     * Whether this site answers $action: one of dispatch()'s own, one a
-     * capability registered, or one this edition answers REQUIRES_AGENT.
-     * Another plugin that answers more names says so through
-     * webmaven_action_known (false by default).
+     * Whether this route answers $action: one of dispatch()'s own, one of the
+     * capability files' table, or one this edition answers REQUIRES_AGENT.
+     * Nothing else: the list is WPMaven's own and fixed.
      */
     public function is_known_action($action): bool {
         if (!is_string($action) || !preg_match('/^[a-z][a-z0-9_]{1,63}$/', $action)) {
             return false;
         }
-        if (in_array($action, self::ACTIONS, true) || isset(self::capability_handlers()[$action])) {
+        if (self::is_own_action($action)) {
             return true;
         }
-        if (in_array($action, WebMaven_Requires_Agent::NAMES, true) || preg_match(WebMaven_Requires_Agent::REST_VERBS, $action)) {
-            return true;
-        }
-        return (bool) apply_filters('webmaven_action_known', false, $action);
+        return in_array($action, WebMaven_Requires_Agent::NAMES, true) || preg_match(WebMaven_Requires_Agent::REST_VERBS, $action) === 1;
+    }
+
+    /** Whether $action runs code of this plugin's: dispatch()'s switch or the capability files' table. */
+    public static function is_own_action($action): bool {
+        return is_string($action) && (in_array($action, self::ACTIONS, true) || WebMaven_Capabilities::has($action));
     }
 
     /** The Bearer token among the given header values, or ''. */
@@ -348,20 +373,59 @@ class WebMaven_Webhook_Handler {
         ];
     }
 
-    /** Records a call's id; false when it was already answered in the last 15 minutes. */
-    private static function remember_jti(string $jti): bool {
-        $used = get_transient(self::NONCES_TRANSIENT);
-        $used = is_array($used) ? $used : [];
-        $cutoff = time() - self::REPLAY_WINDOW;
-        $used = array_filter($used, function ($ts) use ($cutoff) {
-            return $ts > $cutoff;
-        });
-        if (isset($used[$jti])) {
+    /** Whether a token's expiry is at most REPLAY_WINDOW (and the clock skew) away, so its id outlives it. */
+    public static function lifetime_ok($exp): bool {
+        return is_numeric($exp) && (int) $exp <= time() + self::REPLAY_WINDOW + self::CLOCK_SKEW;
+    }
+
+    /**
+     * Whether a token's audience is an address on this site: the site itself
+     * (audience_matches), or one under it, with the same scheme, host and
+     * port and a path inside the site's own.
+     */
+    public static function audience_on_site($aud): bool {
+        if (self::audience_matches($aud)) {
+            return true;
+        }
+        $want = self::url_parts($aud);
+        if ($want === null) {
             return false;
         }
-        $used[$jti] = time();
-        set_transient(self::NONCES_TRANSIENT, $used, self::REPLAY_WINDOW);
-        return true;
+        foreach ([function_exists('home_url') ? home_url('/') : '', function_exists('site_url') ? site_url('/') : ''] as $url) {
+            $site = self::url_parts($url);
+            if ($site !== null && $site[0] === $want[0] && $site[1] === $want[1]
+                && ($site[2] === '' || $want[2] === $site[2] || strpos($want[2], $site[2] . '/') === 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Records a call's id; false when it was already answered while a token
+     * with it could still be valid. One row per id, written with a plain
+     * INSERT IGNORE: the options table's unique option_name makes it atomic,
+     * so of two calls with the same id at the same moment exactly one passes.
+     * A database failure reads as "already answered" (fail closed). Rows past
+     * their time are swept on the way.
+     */
+    private static function remember_jti(string $jti): bool {
+        global $wpdb;
+        if (!is_object($wpdb) || !method_exists($wpdb, 'query') || !method_exists($wpdb, 'prepare')) {
+            return false;
+        }
+        $now = time();
+        $inserted = $wpdb->query($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the replay protection's atomic insert: no WordPress function inserts an option only when it does not exist yet; nothing caches it
+            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            self::JTI_OPTION_PREFIX . hash('sha256', $jti),
+            (string) ($now + self::REPLAY_WINDOW + self::CLOCK_SKEW)
+        ));
+        $wpdb->query($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the replay protection's own rows past their time, by their prefix; nothing caches them
+            "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s AND CAST(option_value AS UNSIGNED) < %d LIMIT 100",
+            $wpdb->esc_like(self::JTI_OPTION_PREFIX) . '%',
+            $now
+        ));
+        return $inserted === 1;
     }
 
     /**
@@ -501,12 +565,6 @@ class WebMaven_Webhook_Handler {
             case 'get_post_revisions':
                 return $this->plugin->webhook_actions->webhook_get_post_revisions($parameters);
 
-            // Backups: made and listed on the site (this edition restores none)
-            case 'backup_create':
-                return $this->plugin->webhook_actions->webhook_backup_create($parameters);
-            case 'backup_list':
-                return $this->plugin->webhook_actions->webhook_backup_list($parameters);
-
             // WooCommerce operations (generic, no separate credentials needed)
             case 'woocommerce_create_product':
                 return $this->plugin->webhook_actions->webhook_woocommerce_create_product($parameters);
@@ -578,50 +636,35 @@ class WebMaven_Webhook_Handler {
                 return $registry->get_metrics($source, $date);
 
             default:
-                // Capabilities (includes/capabilities/*.php) register their
-                // own top-level actions here, one file each, so new abilities
-                // never edit this switch. They are reached only after the
-                // JWT check above and cannot replace a case of this switch.
+                // The capability files' actions (includes/capabilities/*.php,
+                // one file each, listed in WebMaven_Capabilities). They are
+                // reached only after the JWT check above and cannot replace a
+                // case of this switch.
                 $handlers = self::capability_handlers();
                 if (isset($handlers[$action])) {
                     return call_user_func($handlers[$action], is_array($parameters) ? $parameters : [], $step_id);
                 }
-                // An action no handler took: another plugin may answer it
-                // (webmaven_command_fallback). Otherwise this edition does
-                // not run it (REQUIRES_AGENT), or the name is unknown.
-                $answer = apply_filters('webmaven_command_fallback', null, $action, $parameters);
-                if ($answer !== null) {
-                    return $answer;
-                }
+                // Any other name: this edition does not run it
+                // (REQUIRES_AGENT), or the name is unknown.
                 WebMaven_Requires_Agent::check($action);
                 throw new \Exception('Unknown command: ' . $action); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
     }
 
     /**
-     * Top-level actions registered by capability files: action name =>
-     * callable($parameters, $step_id). Names must be lowercase snake_case;
-     * anything else, or a non-callable, is dropped.
+     * The capability files' top-level actions: action name =>
+     * callable($parameters, $step_id), from the fixed table
+     * (WebMaven_Capabilities::HANDLERS) and nothing else.
      */
     public static function capability_handlers() {
-        $raw = apply_filters('webmaven_webhook_action_handlers', []);
-        $handlers = [];
-        if (!is_array($raw)) {
-            return $handlers;
-        }
-        foreach ($raw as $name => $callable) {
-            if (is_string($name) && preg_match('/^[a-z][a-z0-9_]{2,63}$/', $name) && is_callable($callable)) {
-                $handlers[$name] = $callable;
-            }
-        }
-        return $handlers;
+        return WebMaven_Capabilities::handlers();
     }
 
     /**
      * Validate JWT token from webhook requests
      * The API sends JWTs signed with the OAuth client secret using HS256
      */
-    public function validate_jwt($token) {
+    private function validate_jwt($token) {
         // Get the stored client secret
         $encrypted_secret = get_option('webmaven_wp_client_secret');
         if (empty($encrypted_secret)) {
@@ -683,8 +726,9 @@ class WebMaven_Webhook_Handler {
      * Verify that a REST request was signed by the API with THIS site's current
      * client secret (same HS256 JWT the webhook channel uses): an expiry not
      * passed, an id not seen in the last 15 minutes, and the hash of this very
-     * body. Used as the permission gate of the routes the API calls
-     * server-to-server (/oauth/callback, /activate on a connected site), so an
+     * body. The permission gate of the two routes the API pushes the
+     * connection to (/oauth/callback, /activate on a connected site, through
+     * WebMavenWordPress::authorize_link_push), so an
      * anonymous caller cannot overwrite the site's credentials and then forge
      * webhooks, and a recorded push cannot be sent again. Returns true or a
      * WP_Error(403).
@@ -704,6 +748,14 @@ class WebMaven_Webhook_Handler {
         $payload = $result['payload'];
         if (!isset($payload['exp']) || !is_numeric($payload['exp'])) {
             return new \WP_Error('unauthorized', 'Token has no expiry', ['status' => 403]);
+        }
+        if (!self::lifetime_ok($payload['exp'])) {
+            return new \WP_Error('unauthorized', 'Token lives longer than a call may', ['status' => 403]);
+        }
+        // For an address on this site: the API signs a push for the address
+        // it posts to (this site's REST route) or for the site itself.
+        if (!self::audience_on_site($payload['aud'] ?? null)) {
+            return new \WP_Error('unauthorized', 'Token is not for this site', ['status' => 403]);
         }
         $jti = $payload['jti'] ?? null;
         if (!is_string($jti) || $jti === '' || strlen($jti) > 128) {

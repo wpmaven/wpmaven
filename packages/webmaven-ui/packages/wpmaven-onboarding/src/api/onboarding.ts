@@ -17,6 +17,7 @@ import { userFacingError } from '../shared/errorMessage';
 import { AI_STEP_POLL_MS, AI_STEP_START_TIMEOUT_MS, DESIGN_DIRECTIONS_WORDS, PRODUCTS_WORDS, runAiStep } from './aiStep';
 import { API_COPY } from './apiCopy';
 import { inPageLanguage, pageLanguageQuery } from './pageLanguage';
+import { draftProgressOf, type DraftProgress } from './draftProgress';
 
 export interface StartResult {
   sessionId: string;
@@ -164,6 +165,63 @@ export interface Analysis {
   /** A site in several languages: the decision and the owner's languages (GET and PUT /onboarding/site-languages/:sessionId). */
   siteLanguages?: import('../host/types').SiteLanguagesState | null;
 }
+/** A square of the style step's feel grid: an energy by a register. */
+export interface SeedVibe {
+  energy: 'calm' | 'lively' | 'loud';
+  register: 'formal' | 'neutral' | 'casual';
+}
+
+export interface StyleTileFont {
+  id: string;
+  family: string;
+  class: string;
+  /** 'google', served by the Bunny mirror. */
+  catalog: string;
+}
+
+/** A tile part's picture: an absolute URL; a photo carries its credit. */
+export interface StyleTileThumb {
+  url: string;
+  kind: 'photo' | 'drawn';
+  w: number;
+  h: number;
+  credit?: string;
+  licenseUrl?: string | null;
+  source?: string | null;
+}
+
+export interface StyleTilePart {
+  id: string;
+  name: string;
+  cue: string;
+  /** Colour sources: [background, surface, ink, accent, accent 2]. */
+  swatch?: string[];
+  thumb: StyleTileThumb | null;
+}
+
+/** One style tile: an era or movement, a colour source, a material and a font pair. Liking it likes each part. */
+export interface StyleTile {
+  id: string;
+  movement: StyleTilePart;
+  palette: StyleTilePart;
+  material: StyleTilePart;
+  display: StyleTileFont;
+  body: StyleTileFont;
+}
+
+/** A square of the feel grid, with its small sample. */
+export interface VibeSample extends SeedVibe {
+  palette: { id: string; name: string; swatch: string[] };
+  display: StyleTileFont;
+}
+
+/** How the owner chose the look, as the api stores it. */
+export interface DesignSeedsChoice {
+  mode: 'surprise' | 'guided';
+  vibe?: SeedVibe | null;
+  liked?: Record<string, string[]> | null;
+}
+
 export interface DesignConcept {
   id: string;
   name: string;
@@ -589,6 +647,12 @@ export interface SiteBuildStart {
    *  hostedPreview() and frames that site; no in-browser WordPress starts.
    *  Absent while the API's preview is off. */
   hosted_preview?: boolean;
+  /** When the build started (an ISO date, the API's clock): the build screen
+   *  says how long it has run. Absent from an API before it. */
+  startedAt?: string | null;
+  /** How long builds usually take, in seconds (half are done by p50, nine in
+   *  ten by p90): the build screen's time line. Absent from an API before it. */
+  estimate?: { p50Sec?: number; p90Sec?: number } | null;
 }
 
 /** GET /onboarding/hosted-preview: the private WordPress site made while the build runs. */
@@ -799,6 +863,9 @@ const browserLocale = (): string | undefined =>
     ? navigator.language
     : undefined;
 
+/** The longest /create waits to learn where the browser's draft is before it opens on the first step. */
+export const DRAFT_PROGRESS_TIMEOUT_MS = 6_000;
+
 /** An api answer, as the transport resolves it. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Body = { success?: boolean; error?: unknown; data?: any } | null | undefined;
@@ -863,6 +930,28 @@ export function createOnboardingApi(hostTransport: WizardTransport, identity: Wi
       return r;
     },
 
+    /**
+     * Where this browser's signed-out draft is (1468 a), so /create
+     * reopens there: POST /onboarding/draft-progress/:sessionId with the
+     * draft's anonId in the body. Null for a site, a browser with no draft,
+     * or any refusal or failure (the wizard then opens as it always did).
+     */
+    async draftProgress(): Promise<DraftProgress | null> {
+      const sessionId = getSessionId();
+      if (!draft || !sessionId) return null;
+      try {
+        const data = await transport.request<Body>({
+          method: 'POST',
+          path: `/onboarding/draft-progress/${encodeURIComponent(sessionId)}`,
+          body: { ...anon() },
+          timeoutMs: DRAFT_PROGRESS_TIMEOUT_MS,
+        });
+        return data?.success ? draftProgressOf(data.data) : null;
+      } catch {
+        return null;
+      }
+    },
+
     /** Understand the business. Passing the locale here is what sets the forecast currency.
      *  turnstileToken: the bot-gate token, verified once per session (strategy doc 22.7); a draft's only. */
     async analyze(
@@ -906,8 +995,10 @@ export function createOnboardingApi(hostTransport: WizardTransport, identity: Wi
      *  A job on the API (./aiStep): the wait lasts as long as
      *  the server works on it, a moment with no answer is asked about again,
      *  and a reroll is asked for once (never again on a later ask);
-     *  `stillWanted` false stops the wait (AiStepStoppedError). */
-    async designConcepts(businessDescription: string, siteType: string, industry?: string, opts?: { regenerate?: boolean; stillWanted?: () => boolean }): Promise<{ concepts: DesignConcept[]; rerolls: RerollState | null }> {
+     *  `stillWanted` false stops the wait (AiStepStoppedError). `onWorking`
+     *  gets each answer of the wait whole: an API that shows the styles as
+     *  they come says how far it got in it (wizard/contexts/conceptsWait). */
+    async designConcepts(businessDescription: string, siteType: string, industry?: string, opts?: { regenerate?: boolean; stillWanted?: () => boolean; onWorking?: (data: Record<string, unknown>) => void }): Promise<{ concepts: DesignConcept[]; rerolls: RerollState | null }> {
       const r = await runAiStep<{ concepts: DesignConcept[]; rerolls?: unknown }>(transport, '/onboarding/design-concepts', {
         sessionId: getSessionId(),
         businessDescription,
@@ -915,11 +1006,32 @@ export function createOnboardingApi(hostTransport: WizardTransport, identity: Wi
         industry,
         ...anon(),
         ...(opts?.regenerate ? { regenerate: true } : {}),
-      }, DESIGN_DIRECTIONS_WORDS, { stillWanted: opts?.stillWanted });
+      }, DESIGN_DIRECTIONS_WORDS, { stillWanted: opts?.stillWanted, ...(opts?.onWorking ? { onWorking: opts.onWorking } : {}) });
       // The style step is part of the session's build: the limit answers here too.
       const limit = buildLimitOf(r);
       if (limit) throw new BuildLimitError(limit);
       return { ...r, rerolls: rerollsOf(r?.rerolls) };
+    },
+
+    /** The style step's guided path: the feel grid and one round of style tiles
+     *  (drawn by code, nothing spent). Round 0 first, one more per "Show me others". */
+    async styleTiles(vibe: SeedVibe | null, round = 0): Promise<{ vibes: VibeSample[]; tiles: StyleTile[]; round: number; designSeeds: DesignSeedsChoice | null }> {
+      return post(`/onboarding/style-tiles/${getSessionId()}`, { vibe, round, ...anon() });
+    },
+
+    /** Save how the owner chose the look: surprise, or a feel and the liked tile
+     *  ids. `changed` says the concepts will be new. A change once concepts
+     *  exist is a reroll: at the session's cap the api answers 429, which is
+     *  thrown with its response (the caller shows the sentence), and without a
+     *  paid plan it answers 402 plan_required, as a reroll does (rerollPlanRequiredOf). */
+    async saveStyleSeeds(choice: { mode: 'surprise' | 'guided'; vibe?: SeedVibe | null; liked?: string[] }): Promise<{ designSeeds: DesignSeedsChoice; changed: boolean }> {
+      const data = await transport.request<Body>({
+        method: 'PUT',
+        path: `/onboarding/style-seeds/${getSessionId()}`,
+        body: { ...choice, ...anon() },
+      });
+      if (!data?.success) throw userFacingError(typeof data?.error === 'string' && data.error.trim() ? data.error : 'Could not save your choice. Try again.');
+      return data.data as { designSeeds: DesignSeedsChoice; changed: boolean };
     },
 
     /** Persist the confirmed (possibly edited) analysis - brand name, summary,
@@ -970,6 +1082,29 @@ export function createOnboardingApi(hostTransport: WizardTransport, identity: Wi
     /** The operate demonstration: team + drafted launch post + the work-to-MRR report. */
     async operatePreview(): Promise<OperatePreview> {
       return post(`/onboarding/operate-preview/${getSessionId()}`, { ...anon() });
+    },
+
+    /**
+     * The team's drafts already made for this session (a reload, a reopened
+     * draft): GET /onboarding/operate-preview/:sessionId, which makes nothing
+     * new. Null when there are none (404), from an API without the route, and
+     * on any failure: the screens then go on without them.
+     */
+    async savedOperatePreview(): Promise<OperatePreview | null> {
+      const sessionId = getSessionId();
+      if (!sessionId) return null;
+      const anonId = getAnonId();
+      try {
+        const data = await transport.request<Body>({
+          method: 'GET',
+          path: `/onboarding/operate-preview/${encodeURIComponent(sessionId)}`,
+          ...(draft && anonId ? { query: { anonId } } : {}),
+        });
+        const saved = data?.success ? data.data : null;
+        return saved && typeof saved === 'object' ? (saved as OperatePreview) : null;
+      } catch {
+        return null;
+      }
     },
 
     /** Mint an SSE ticket (30s) + the static-preview token (6h; null until a

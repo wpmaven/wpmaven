@@ -20,10 +20,11 @@
  *     granted network super admin. Seen as it happens (decided at the end of
  *     the request, once whoever made the account has marked it) and by a
  *     daily compare with the administrators known before, which also sees a
- *     change written straight to the database. An account carrying
- *     WPMaven's sign-in marker (WebMaven_Actor::MARKER_META, made for the
- *     owner through their WPMaven account) is never reported; one made by
- *     a WPMaven command is, with via "wpmaven".
+ *     change written straight to the database. Every one is reported, with
+ *     its WordPress user id and the hash of its login: WPMaven tells an
+ *     account its own sign-in link made (it knows that user id) from the
+ *     others. One made during a call to this plugin's route says so, with
+ *     via "wpmaven".
  *   - login_failure_burst: LOGIN_THRESHOLD failed logins within LOGIN_WINDOW.
  *
  * What is sent (POST /plugin/security-report with the site token, like the
@@ -103,6 +104,10 @@ class WebMaven_Intrusion_Detection {
 
     public static function init() {
         add_action('init', [__CLASS__, 'schedule']);
+        // At once when the site connects or signs out.
+        add_action('add_option_webmaven_wp_instance_id', [__CLASS__, 'schedule'], 10, 0);
+        add_action('update_option_webmaven_wp_instance_id', [__CLASS__, 'schedule'], 10, 0);
+        add_action('delete_option_webmaven_wp_instance_id', [__CLASS__, 'schedule'], 10, 0);
         add_action(self::SCAN_HOOK, [__CLASS__, 'run_scan']);
         add_action(self::FLUSH_HOOK, [__CLASS__, 'flush']);
         // The alert check runs every 15 minutes: it retries what is still queued.
@@ -118,12 +123,21 @@ class WebMaven_Intrusion_Detection {
     }
 
     /**
-     * On init: the daily scan is scheduled, and once after every plugin update
-     * (and the first install) a scan is queued a minute out. A page load reads
-     * one autoloaded option and the cron array.
+     * On init, while the site is connected: the daily scan is scheduled, and
+     * once after every plugin update (and the first connect) a scan is queued
+     * a minute out. A page load reads one autoloaded option and the cron
+     * array. A site that is not connected has none of these events.
      */
     public static function schedule() {
         try {
+            if (!self::connected()) {
+                foreach ([self::SCAN_HOOK, self::FLUSH_HOOK] as $hook) {
+                    if (wp_next_scheduled($hook)) {
+                        wp_unschedule_hook($hook);
+                    }
+                }
+                return;
+            }
             if (!wp_next_scheduled(self::SCAN_HOOK)) {
                 wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::SCAN_HOOK);
             }
@@ -389,7 +403,6 @@ class WebMaven_Intrusion_Detection {
                 $user = get_userdata($user_id);
                 if (!$user || !self::is_admin_now($user, $change)) continue;
                 $seen[] = (int) $user_id;
-                if (self::wpmaven_account($user_id)) continue;
                 $key = 'admin_user_created:' . (int) $user_id;
                 if (!self::unreported([$key], $now)) continue;
                 self::mark_reported([$key], $now);
@@ -414,7 +427,6 @@ class WebMaven_Intrusion_Detection {
         if (!is_array($known)) return;
         $events = [];
         foreach (array_diff($current, array_map('intval', $known)) as $user_id) {
-            if (self::wpmaven_account($user_id)) continue;
             $key = 'admin_user_created:' . (int) $user_id;
             if (!self::unreported([$key], $now)) continue;
             $user = get_userdata($user_id);
@@ -428,12 +440,6 @@ class WebMaven_Intrusion_Detection {
     private static function is_admin_now($user, $change) {
         if (in_array('administrator', (array) $user->roles, true)) return true;
         return $change === 'super_admin' && function_exists('is_super_admin') && is_super_admin($user->ID);
-    }
-
-    /** An account carrying WPMaven's sign-in marker (WebMaven_Actor::MARKER_META). */
-    private static function wpmaven_account($user_id) {
-        $marker = class_exists('WebMaven_Actor') ? WebMaven_Actor::MARKER_META : '_webmaven_admin_login_created';
-        return (bool) get_user_meta((int) $user_id, $marker, true);
     }
 
     /** Administrators of this site, and the network's super admins on multisite. */
@@ -477,8 +483,7 @@ class WebMaven_Intrusion_Detection {
 
     /** Where a live change came from: a WPMaven call, WP-CLI, REST, XML-RPC, WP-Cron, wp-admin or the site. */
     private static function via() {
-        if ((class_exists('WebMaven_Admin_Guard') && WebMaven_Admin_Guard::is_active())
-            || (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call())) {
+        if (class_exists('WebMaven_Admin_Guard') && WebMaven_Admin_Guard::is_active()) {
             return 'wpmaven';
         }
         if (defined('WP_CLI') && WP_CLI) return 'wp_cli';

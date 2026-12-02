@@ -25,6 +25,8 @@
 
 if (!defined('ABSPATH')) exit;
 
+require_once __DIR__ . '/class-webmaven-content-gate.php';
+
 final class WebMaven_Designed_Forms {
 
     /** Design field types to WPForms field types. */
@@ -332,6 +334,77 @@ final class WebMaven_Designed_Forms {
         return new Exception($code . ': ' . $message);
     }
 
+    /** A recipient that is not one of the site's own addresses. */
+    const RECIPIENT_REFUSED = 'RECIPIENT_NOT_ALLOWED';
+
+    /** A change that would leave a form sending its messages to no one. */
+    const NOTIFICATION_KEPT = 'NOTIFICATION_REQUIRED';
+
+    /**
+     * Throws NOT_ALLOWED unless WPMaven's account may change a form: a
+     * designed form is part of the designed pages, so it asks what
+     * publishing a page asks (publish_pages, also what Contact Form 7 asks
+     * to edit a form).
+     */
+    public static function check_can_write(): void {
+        WebMaven_Remote_Caps::check('publish_pages', 'change the site\'s forms');
+    }
+
+    /**
+     * Whether $email is one of the site's own addresses: the site's admin
+     * email, the email of a user with the administrator role, or an address
+     * at the site's own domain (its home address's host, without "www.").
+     */
+    public static function site_address(string $email): bool {
+        $email = strtolower(trim($email));
+        if ($email === '' || strpos($email, '@') === false) {
+            return false;
+        }
+        if ($email === strtolower((string) get_option('admin_email', ''))) {
+            return true;
+        }
+        $domain = self::site_domain();
+        if ($domain !== '' && substr($email, -strlen('@' . $domain)) === '@' . $domain) {
+            return true;
+        }
+        if (function_exists('get_users')) {
+            foreach ((array) get_users(['role' => 'administrator', 'fields' => ['user_email'], 'number' => 200]) as $admin) {
+                $address = is_object($admin) ? (string) ($admin->user_email ?? '') : (string) $admin;
+                if ($address !== '' && strtolower($address) === $email) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The site's own domain: its home address's host, without "www.". */
+    public static function site_domain(): string {
+        $home = function_exists('home_url') ? (string) home_url('/') : '';
+        $host = strtolower((string) wp_parse_url($home, PHP_URL_HOST));
+        return strpos($host, 'www.') === 0 ? substr($host, 4) : $host;
+    }
+
+    /**
+     * A form's definition cleaned as other content is before a save past
+     * WordPress's kses: every text that could hold markup (one with a "<")
+     * through the cleaner every piece of HTML a call writes goes through
+     * (WebMaven_WordPress_Commands::sanitize_llm_content, WordPress's kses
+     * with the designed allowlist); plain texts (labels, smart tags such as
+     * {admin_email}) are already text and stay as they are.
+     */
+    public static function clean_form_data(array $data): array {
+        $commands = class_exists('WebMaven_WordPress_Commands') ? new WebMaven_WordPress_Commands() : null;
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = self::clean_form_data($value);
+            } elseif (is_string($value) && strpos($value, '<') !== false) {
+                $data[$key] = $commands ? $commands->sanitize_llm_content($value) : wp_kses_post($value);
+            }
+        }
+        return $data;
+    }
+
     /**
      * wm_form_sync {name, intent?, spec: {fields, submit_text?, submit_class?,
      * form_class?, labels_hidden?}, confirmation?}
@@ -340,6 +413,7 @@ final class WebMaven_Designed_Forms {
      */
     public static function sync($params = [], $step_id = null): array {
         $params = is_array($params) ? $params : [];
+        self::check_can_write();
         $name = sanitize_key((string) ($params['name'] ?? ''));
         if ($name === '') {
             throw self::error('VALIDATION', 'Name the form to update.');
@@ -408,7 +482,13 @@ final class WebMaven_Designed_Forms {
         $data['field_id'] = $field_id;
         $data['settings'] = $settings;
         // Slashed, as WPForms saves it (wp_update_post unslashes its input).
-        $saved = wp_update_post(['ID' => $id, 'post_content' => wp_slash(wp_json_encode($data))], true);
+        // JSON, not HTML: HTML kses on the whole would break it, so each of
+        // its texts is cleaned instead (clean_form_data), and the save runs
+        // past WordPress's kses (WebMaven_Content_Gate).
+        $data = self::clean_form_data($data);
+        $saved = WebMaven_Content_Gate::save(function () use ($id, $data) {
+            return wp_update_post(['ID' => $id, 'post_content' => wp_slash(wp_json_encode($data))], true);
+        });
         if (is_wp_error($saved) || !$saved) {
             throw self::error('WRITE_FAILED', 'The form could not be saved in WordPress.');
         }
@@ -553,6 +633,7 @@ final class WebMaven_Designed_Forms {
      */
     public static function settings($params = [], $step_id = null): array {
         $params = is_array($params) ? $params : [];
+        self::check_can_write();
         $name = sanitize_key((string) ($params['name'] ?? ''));
         if ($name === '') {
             throw self::error('VALIDATION', 'Name the form to change.');
@@ -601,6 +682,10 @@ final class WebMaven_Designed_Forms {
                 if ($email !== $r || !is_email($email)) {
                     throw self::error('VALIDATION', sanitize_text_field($r) . ' is not an email address.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
                 }
+                // Visitors' answers stay with the site: only its own addresses.
+                if (!self::site_address($email)) {
+                    throw self::error(self::RECIPIENT_REFUSED, $email . ' is not one of this site\'s addresses. A form sends its messages to the site\'s admin email, an administrator\'s email, or an address at ' . self::site_domain() . '. Add another address in WPForms yourself.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+                }
                 $list[] = $email;
             }
             $list = array_values(array_unique($list));
@@ -608,7 +693,8 @@ final class WebMaven_Designed_Forms {
                 throw self::error('VALIDATION', 'Choose one to five addresses.');
             }
             if (!$list) {
-                $settings['notification_enable'] = '0';
+                // The owner's notification is never turned off by a call.
+                throw self::error(self::NOTIFICATION_KEPT, 'A form always sends its messages to at least one address. To stop them, turn the notification off in WPForms yourself.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             } else {
                 $settings['notification_enable'] = '1';
                 $settings['notifications'] = is_array($settings['notifications'] ?? null) ? $settings['notifications'] : [];
@@ -659,7 +745,13 @@ final class WebMaven_Designed_Forms {
 
         $data['fields'] = $fields;
         $data['settings'] = $settings;
-        $saved = wp_update_post(['ID' => $id, 'post_content' => wp_slash(wp_json_encode($data))], true);
+        // JSON, not HTML: HTML kses on the whole would break it, so each of
+        // its texts is cleaned instead (clean_form_data), and the save runs
+        // past WordPress's kses (WebMaven_Content_Gate).
+        $data = self::clean_form_data($data);
+        $saved = WebMaven_Content_Gate::save(function () use ($id, $data) {
+            return wp_update_post(['ID' => $id, 'post_content' => wp_slash(wp_json_encode($data))], true);
+        });
         if (is_wp_error($saved) || !$saved) {
             throw self::error('WRITE_FAILED', 'The form could not be saved in WordPress.');
         }

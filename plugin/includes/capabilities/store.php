@@ -62,7 +62,7 @@
  * DESIGN_OWNED, POD_OPTIONS_LOCKED, POD_MADE_TO_ORDER, PRICE_BELOW_FLOOR,
  * PROTECTED_PAGE (the homepage, the blog page, the privacy page and the
  * store's own pages stay published), TRASH_DISABLED (a site whose trash is
- * off would delete for good), WRITE_FAILED. Registered through the filter, so the execute_command bridge
+ * off would delete for good), WRITE_FAILED. Listed in WebMaven_Capabilities, so the execute_command bridge
  * (webhook_<name>) cannot reach these. More store commands (lists, orders)
  * join this class.
  */
@@ -71,19 +71,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['store_product_read'] = ['WebMaven_Cap_Store', 'product_read'];
-    $handlers['store_product_update'] = ['WebMaven_Cap_Store', 'product_update'];
-    $handlers['store_product_create'] = ['WebMaven_Cap_Store', 'product_create'];
-    $handlers['store_product_trash'] = ['WebMaven_Cap_Store', 'product_trash'];
-    $handlers['content_post_read'] = ['WebMaven_Cap_Store', 'post_read'];
-    $handlers['content_post_update'] = ['WebMaven_Cap_Store', 'post_update'];
-    $handlers['content_post_create'] = ['WebMaven_Cap_Store', 'post_create'];
-    $handlers['content_post_trash'] = ['WebMaven_Cap_Store', 'post_trash'];
-    $handlers['store_term_read'] = ['WebMaven_Cap_Store', 'term_read'];
-    $handlers['store_term_update'] = ['WebMaven_Cap_Store', 'term_update'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
 
 final class WebMaven_Cap_Store {
 
@@ -359,6 +347,7 @@ final class WebMaven_Cap_Store {
 
     public static function product_update($params = [], $step_id = null) {
         $product = self::product($params['product_id'] ?? null);
+        WebMaven_Remote_Caps::check('edit_post', 'change this product', (int) $product->get_id());
         $fields = $params['fields'] ?? null;
         if (!is_array($fields) || !$fields || array_keys($fields) === range(0, count($fields) - 1)) {
             throw self::error('VALIDATION', 'fields must name what changes.');
@@ -408,6 +397,7 @@ final class WebMaven_Cap_Store {
         if (!isset($fields['status'])) {
             $fields['status'] = 'draft';
         }
+        WebMaven_Remote_Caps::check($fields['status'] === 'publish' ? 'publish_products' : 'edit_products', ($fields['status'] === 'publish' ? 'publish' : 'add') . ' a product');
         $class = ['simple' => 'WC_Product_Simple', 'variable' => 'WC_Product_Variable', 'external' => 'WC_Product_External'][$type];
         $product = new $class();
         $plan = self::product_plan($product, $fields, [], true);
@@ -427,6 +417,7 @@ final class WebMaven_Cap_Store {
     public static function product_trash($params = [], $step_id = null) {
         $product = self::product($params['product_id'] ?? null);
         $id = (int) $product->get_id();
+        WebMaven_Remote_Caps::check('delete_post', 'move this product to the trash', $id);
         $status = self::trash_or_restore($id, !empty($params['restore']));
         if (function_exists('wc_delete_product_transients')) {
             wc_delete_product_transients($id);
@@ -1170,7 +1161,12 @@ final class WebMaven_Cap_Store {
             $touches_product = $plan['product'] || $plan['categories'] !== null || $plan['tags'] !== null || $plan['card_slots']
                 || $plan['attributes'] !== null || !empty($plan['to_type']);
             if ($touches_product || (int) $product->get_id() <= 0) {
-                $product->save();
+                // Every field set above is cleaned (a description through
+                // wp_kses_post); the product's other stored text stays as it
+                // is when WooCommerce writes the post again (WebMaven_Content_Gate).
+                WebMaven_Content_Gate::save(function () use ($product) {
+                    return $product->save();
+                });
             }
         } catch (\Exception $e) {
             if (strpos($e->getMessage(), ': ') !== false && preg_match('/^[A-Z_]+: /', $e->getMessage())) {
@@ -1195,7 +1191,9 @@ final class WebMaven_Cap_Store {
                 foreach ($patch as $field => $value) {
                     self::set_variation_value($variation, $field, $value);
                 }
-                $variation->save();
+                WebMaven_Content_Gate::save(function () use ($variation) {
+                    return $variation->save();
+                });
             } catch (\Exception $e) {
                 throw self::error('VALIDATION', self::plain(wp_strip_all_tags($e->getMessage()))); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
@@ -1210,7 +1208,9 @@ final class WebMaven_Cap_Store {
         $variable_now = ($plan['to_type'] ?? null) !== 'simple' && ($plan['to_type'] === 'variable' || $product->is_type('variable'));
         if ($variable_now && ($plan['variations'] || $plan['remove'] || $created || !empty($plan['to_type']))
             && class_exists('WC_Product_Variable') && method_exists('WC_Product_Variable', 'sync')) {
-            WC_Product_Variable::sync($id);
+            WebMaven_Content_Gate::save(function () use ($id) {
+                return WC_Product_Variable::sync($id);
+            });
         }
         if (function_exists('wc_delete_product_transients')) {
             wc_delete_product_transients($id);
@@ -1267,7 +1267,9 @@ final class WebMaven_Cap_Store {
                 $variation->set_stock_status($entry['stockStatus']);
                 $variation->set_image_id($entry['mediaId'] === null ? '' : $entry['mediaId']);
                 $variation->set_status('publish');
-                $variation_id = (int) $variation->save();
+                $variation_id = (int) WebMaven_Content_Gate::save(function () use ($variation) {
+                    return $variation->save();
+                });
             } catch (\Exception $e) {
                 throw self::error('VALIDATION', self::plain(wp_strip_all_tags($e->getMessage()))); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
@@ -1490,6 +1492,7 @@ final class WebMaven_Cap_Store {
 
     public static function post_update($params = [], $step_id = null) {
         $post = self::content_post($params['post_id'] ?? null);
+        WebMaven_Remote_Caps::check('edit_post', 'change this post', (int) $post->ID);
         $fields = $params['fields'] ?? null;
         if (!is_array($fields) || !$fields || array_keys($fields) === range(0, count($fields) - 1)) {
             throw self::error('VALIDATION', 'fields must name what changes.');
@@ -1528,9 +1531,13 @@ final class WebMaven_Cap_Store {
         if (!isset($fields['status'])) {
             $fields['status'] = 'draft';
         }
+        WebMaven_Remote_Caps::check($fields['status'] === 'publish' ? 'publish_posts' : 'edit_posts', ($fields['status'] === 'publish' ? 'publish' : 'add') . ' a post');
         $plan = self::post_plan(null, $fields);
         $data = $plan['post'] + ['post_type' => 'post', 'post_status' => 'draft'];
-        $id = wp_insert_post(wp_slash($data), true);
+        // Every field of the plan is cleaned (post_plan).
+        $id = WebMaven_Content_Gate::save(function () use ($data) {
+            return wp_insert_post(wp_slash($data), true);
+        });
         if (is_wp_error($id) || (int) $id <= 0) {
             throw self::error('WRITE_FAILED', 'The post could not be created: ' . (is_wp_error($id) ? self::plain($id->get_error_message()) : 'unknown error') . '.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
@@ -1657,7 +1664,12 @@ final class WebMaven_Cap_Store {
             if (strlen($content['html']) > 500000) {
                 throw self::error('VALIDATION', 'The content is too long.');
             }
-            $plan['post']['post_content'] = wp_kses_post($content['html']);
+            // The new text is cleaned with wp_kses_post; a block of the post
+            // the edit left exactly as it was stays as the owner saved it
+            // (their embeds and forms included), never filtered again.
+            $plan['post']['post_content'] = $post !== null
+                ? WebMaven_Content_Gate::keep_stored_blocks($content['html'], (string) $post->post_content, 'wp_kses_post')
+                : wp_kses_post($content['html']);
             $plan['touched'][] = 'content';
         }
         // fields.seo is another command's (seo_update): ignored here.
@@ -1666,7 +1678,10 @@ final class WebMaven_Cap_Store {
 
     private static function apply_post_plan(int $id, array $plan) {
         if ($plan['post']) {
-            $result = wp_update_post(wp_slash(['ID' => $id] + $plan['post']), true);
+            $data = ['ID' => $id] + $plan['post'];
+            $result = WebMaven_Content_Gate::save(function () use ($data) {
+                return wp_update_post(wp_slash($data), true);
+            });
             if (is_wp_error($result) || !$result) {
                 throw self::error('WRITE_FAILED', 'The post could not be saved: ' . (is_wp_error($result) ? self::plain($result->get_error_message()) : 'unknown error') . '.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
@@ -1708,6 +1723,7 @@ final class WebMaven_Cap_Store {
 
     public static function post_trash($params = [], $step_id = null) {
         $post = self::content_post($params['post_id'] ?? null);
+        WebMaven_Remote_Caps::check('delete_post', 'move this post to the trash', (int) $post->ID);
         $role = self::site_page((int) $post->ID);
         if ($role !== '' && empty($params['restore'])) {
             throw self::error('PROTECTED_PAGE', 'This is ' . $role . ', which the site needs, so it cannot be moved to the trash.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
@@ -1722,8 +1738,12 @@ final class WebMaven_Cap_Store {
         if ($restore) {
             if ($status === 'trash') {
                 add_filter('wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10, 3);
-                $done = wp_untrash_post($id);
-                remove_filter('wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10);
+                try {
+                    // WordPress saves the post again: its content stays as stored.
+                    $done = WebMaven_Content_Gate::save(function () use ($id) { return wp_untrash_post($id); });
+                } finally {
+                    remove_filter('wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10);
+                }
                 if (!$done) {
                     throw self::error('WRITE_FAILED', 'This could not be taken out of the trash.');
                 }
@@ -1733,7 +1753,7 @@ final class WebMaven_Cap_Store {
             if (defined('EMPTY_TRASH_DAYS') && !EMPTY_TRASH_DAYS) {
                 throw self::error('TRASH_DISABLED', 'The trash is turned off on this site, so this would be deleted for good. Nothing was removed.');
             }
-            if (!wp_trash_post($id)) {
+            if (!WebMaven_Content_Gate::save(function () use ($id) { return wp_trash_post($id); })) {
                 throw self::error('WRITE_FAILED', 'This could not be moved to the trash.');
             }
         }
@@ -1767,6 +1787,7 @@ final class WebMaven_Cap_Store {
 
     public static function term_update($params = [], $step_id = null) {
         $term = self::term($params['taxonomy'] ?? null, $params['term_id'] ?? null);
+        WebMaven_Remote_Caps::check('edit_term', 'change this category', (int) $term->term_id);
         $fields = $params['fields'] ?? null;
         if (!is_array($fields) || !$fields || array_keys($fields) === range(0, count($fields) - 1)) {
             throw self::error('VALIDATION', 'fields must name what changes.');

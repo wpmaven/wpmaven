@@ -199,7 +199,7 @@ class WebMaven_Marketing_Consent {
             $raw = isset($_POST[self::CLASSIC_FIELD]) ? sanitize_text_field(wp_unslash((string) $_POST[self::CLASSIC_FIELD])) : '';
             if ($raw === '1') self::mark_order($order);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Marketing Consent: classic checkout save failed: ' . $e->getMessage());
+            WebMaven_Log::write('the checkout\'s email consent was not saved: ' . $e->getMessage());
         }
     }
 
@@ -214,7 +214,8 @@ class WebMaven_Marketing_Consent {
                 'required' => false,
             ]);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Marketing Consent: block field not registered: ' . $e->getMessage());
+            // Runs on every request: a lasting failure is one line a day.
+            WebMaven_Log::throttled('consent', 86400, 'the email consent box could not be added to the checkout: ' . $e->getMessage());
         }
     }
 
@@ -223,7 +224,7 @@ class WebMaven_Marketing_Consent {
             if ($key !== self::BLOCK_FIELD || empty($value)) return;
             if (is_object($wc_object) && is_a($wc_object, 'WC_Order')) self::mark_order($wc_object);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Marketing Consent: block checkout save failed: ' . $e->getMessage());
+            WebMaven_Log::write('the checkout\'s email consent was not saved: ' . $e->getMessage());
         }
     }
 
@@ -284,7 +285,7 @@ class WebMaven_Marketing_Consent {
             $title = (string) ($form_data['settings']['form_title'] ?? ('form ' . $form_id));
             self::queue_form_contact($email, $name, 'Form "' . $title . '"', '');
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Marketing Consent: WPForms capture failed: ' . $e->getMessage());
+            WebMaven_Log::write('a WPForms email consent was not saved: ' . $e->getMessage());
         }
     }
 
@@ -309,7 +310,7 @@ class WebMaven_Marketing_Consent {
             $page = method_exists($submission, 'get_meta') ? (string) $submission->get_meta('url') : '';
             self::queue_form_contact($email, $name, 'Form "' . $title . '"', $page);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Marketing Consent: Contact Form 7 capture failed: ' . $e->getMessage());
+            WebMaven_Log::write('a Contact Form 7 email consent was not saved: ' . $e->getMessage());
         }
     }
 

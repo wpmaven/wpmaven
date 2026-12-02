@@ -23,12 +23,7 @@ if (!defined('ABSPATH')) {
 }
 
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-builder-content.php';
-
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['wm_builder_read'] = ['WebMaven_Cap_Builders', 'builder_read'];
-    $handlers['wm_builder_write'] = ['WebMaven_Cap_Builders', 'builder_write'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
 
 final class WebMaven_Cap_Builders {
 
@@ -99,6 +94,8 @@ final class WebMaven_Cap_Builders {
         if (self::builder($post->ID) !== 'elementor') {
             throw new Exception('VALIDATION: WPMaven changes the words and pictures of Elementor pages only.');
         }
+        // Changing a page's Elementor data is changing the page.
+        WebMaven_Remote_Caps::check('edit_post', 'change this page', (int) $post->ID);
         $raw = self::raw($post->ID);
         $expect = is_string($params['expect_sha256'] ?? null) ? $params['expect_sha256'] : '';
         if ($expect === '' || !hash_equals(self::sha($raw), $expect)) {

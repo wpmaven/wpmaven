@@ -44,12 +44,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['multilingual_status'] = ['WebMaven_Cap_Multilingual', 'status'];
-    $handlers['multilingual_post'] = ['WebMaven_Cap_Multilingual', 'post'];
-    $handlers['multilingual_save_translation'] = ['WebMaven_Cap_Multilingual', 'save_translation'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
 
 final class WebMaven_Cap_Multilingual {
 
@@ -84,8 +79,9 @@ final class WebMaven_Cap_Multilingual {
             'strings' => null,
             'rtl_theme' => self::rtl_theme(),
             'can' => [
-                // Adding a language downloads language packs: never in this edition.
-                'add_languages' => $plugin === 'polylang' && WebMaven_Edition::has_agent(),
+                // Adding a language downloads language packs: never by this
+                // plugin; WPMaven Agent does it where the account says it works.
+                'add_languages' => $plugin === 'polylang' && (WebMaven_Edition::is_full() || (class_exists('WebMaven_Site_State') && WebMaven_Site_State::agent_active())),
                 'save_translations' => $plugin === 'polylang' || $plugin === 'wpml',
             ],
             'screens' => self::SCREENS[$plugin],
@@ -112,6 +108,14 @@ final class WebMaven_Cap_Multilingual {
         $source = self::source_post($params['post_id'] ?? null);
         if (is_string($source)) {
             return self::fail($source, 'invalid_post');
+        }
+        // Read as the other generic post commands read: a post, a page or a
+        // product the account may read.
+        $readable = class_exists('WebMaven_WordPress_Commands')
+            ? WebMaven_WordPress_Commands::post_type_allowed((string) $source->post_type)
+            : in_array($source->post_type, ['post', 'page', 'product'], true);
+        if (!$readable || (function_exists('current_user_can') && !current_user_can('read_post', $source->ID))) {
+            return self::fail('post ' . (int) $source->ID . ' is not a post, a page or a product WPMaven may read.', 'unsupported_type');
         }
         $out = [
             'plugin' => $plugin,
@@ -213,6 +217,28 @@ final class WebMaven_Cap_Multilingual {
             );
         }
 
+        // What WordPress's own screens ask for the same save: the source
+        // is changed too (its language and its group of translations).
+        $object = get_post_type_object($source->post_type);
+        $needs = [['edit_post', 'change post ' . (int) $source->ID, [(int) $source->ID]]];
+        if ($existing) {
+            $needs[] = ['edit_post', 'change post ' . (int) $existing->ID, [(int) $existing->ID]];
+            if ($status === 'publish') {
+                $needs[] = ['publish_post', 'publish post ' . (int) $existing->ID, [(int) $existing->ID]];
+            }
+        } elseif ($object) {
+            $needs[] = [(string) $object->cap->create_posts, 'add a ' . $source->post_type, []];
+            if ($status === 'publish') {
+                $needs[] = [(string) $object->cap->publish_posts, 'publish a ' . $source->post_type, []];
+            }
+        }
+        foreach ($needs as $need) {
+            list($cap, $what, $args) = $need;
+            if (function_exists('current_user_can') && !current_user_can($cap, ...$args)) {
+                return self::fail('Nothing was saved: WPMaven\'s account may not ' . $what . ' on this site (WordPress asks for the ' . $cap . ' capability, which its role does not have).', WebMaven_Remote_Caps::NOT_ALLOWED);
+            }
+        }
+
         // Write.
         $assigned_source_language = null;
         if ($plugin === 'polylang' && $source_lang === null) {
@@ -242,7 +268,11 @@ final class WebMaven_Cap_Multilingual {
             if ($status !== null) {
                 $postarr['post_status'] = $status;
             }
-            $id = wp_update_post(wp_slash($postarr), true);
+            // The title and the excerpt are text, the content cleaned like a
+            // designed page's (clean_content): WordPress's kses stands aside.
+            $id = WebMaven_Content_Gate::save(function () use ($postarr) {
+                return wp_update_post(wp_slash($postarr), true);
+            });
         } else {
             $postarr += [
                 'post_type' => $source->post_type,
@@ -253,7 +283,9 @@ final class WebMaven_Cap_Multilingual {
                 'ping_status' => $source->ping_status,
                 'post_parent' => self::translated_parent($plugin, $source, $lang),
             ];
-            $id = wp_insert_post(wp_slash($postarr), true);
+            $id = WebMaven_Content_Gate::save(function () use ($postarr) {
+                return wp_insert_post(wp_slash($postarr), true);
+            });
         }
         if (is_wp_error($id) || !$id) {
             return self::fail('The translation was not saved: ' . (is_wp_error($id) ? $id->get_error_message() : 'WordPress refused the post') . '.', 'not_saved');
@@ -709,9 +741,9 @@ final class WebMaven_Cap_Multilingual {
     }
 
     /**
-     * A translation's content is saved as new content is: the designed
-     * pages' tags (block attributes through WordPress's block-aware kses),
-     * their <style> kept, never a <script>.
+     * A translation's content is saved as new content is: WordPress's kses
+     * with the designed pages' allowlist (WebMaven_Cap_Blocks::clean, block
+     * attributes included), their <style> kept, never a <script>.
      */
     private static function clean_content(string $content): string {
         if ($content === '') {

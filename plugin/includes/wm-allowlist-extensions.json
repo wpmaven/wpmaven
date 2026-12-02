@@ -1,5 +1,5 @@
 {
-  "_comment": "Allowlist extensions proven necessary by the zero-visual-loss gate (compile fails without them). Keys and attributes are LOWERCASE because wp_kses lowercases attribute names before matching; the companion plugin's camelCase viewBox entry never matched, which the gate caught. Merge this file into the companion plugin's sanitize_llm_content at integration.",
+  "_comment": "The tags and attributes a designed page keeps beyond WordPress's post allowlist (form controls, inline SVG, aria-*), read by WebMaven_WordPress_Commands::designed_allowed_html. Names are lowercase, as wp_kses compares them. No tag here runs a script or loads a page of its own, and event attributes are removed whatever this file says. A form keeps no action, method or target, so it never sends anything to another site; dialogs and SVG filters are not kept.",
   "svg": [
     "aria-hidden",
     "aria-label",
@@ -25,7 +25,6 @@
     "data-*",
     "fill",
     "fill-opacity",
-    "filter",
     "id",
     "mask",
     "opacity",
@@ -42,7 +41,6 @@
     "dy",
     "fill",
     "fill-opacity",
-    "filter",
     "font-family",
     "font-size",
     "font-weight",
@@ -71,7 +69,6 @@
     "data-*",
     "fill",
     "fill-opacity",
-    "filter",
     "id",
     "mask",
     "opacity",
@@ -87,7 +84,6 @@
     "data-*",
     "fill",
     "fill-opacity",
-    "filter",
     "id",
     "mask",
     "opacity",
@@ -103,7 +99,6 @@
     "clip-path",
     "data-*",
     "fill-opacity",
-    "filter",
     "id",
     "mask",
     "opacity",
@@ -120,7 +115,6 @@
     "data-*",
     "fill-opacity",
     "fill-rule",
-    "filter",
     "id",
     "mask",
     "opacity",
@@ -134,7 +128,6 @@
     "clip-path",
     "data-*",
     "fill-opacity",
-    "filter",
     "id",
     "mask",
     "opacity",
@@ -148,7 +141,6 @@
     "clip-path",
     "data-*",
     "fill-opacity",
-    "filter",
     "id",
     "mask",
     "opacity",
@@ -200,18 +192,6 @@
   "mask": [
     "id"
   ],
-  "filter": [
-    "id",
-    "x",
-    "y",
-    "width",
-    "height"
-  ],
-  "fegaussianblur": [
-    "in",
-    "stddeviation",
-    "result"
-  ],
   "use": [
     "href",
     "xlink:href",
@@ -228,14 +208,18 @@
     "aria-controls",
     "aria-pressed",
     "data-*",
-    "disabled"
+    "disabled",
+    "aria-selected",
+    "aria-haspopup"
   ],
   "div": [
     "role",
     "aria-hidden",
     "aria-label",
     "aria-live",
-    "tabindex"
+    "tabindex",
+    "aria-modal",
+    "aria-selected"
   ],
   "span": [
     "role",
@@ -252,13 +236,16 @@
     "role",
     "target",
     "title",
-    "type"
+    "type",
+    "aria-selected",
+    "aria-pressed"
   ],
   "section": [
     "role",
     "aria-label",
     "aria-labelledby",
-    "tabindex"
+    "tabindex",
+    "aria-modal"
   ],
   "nav": [
     "role",
@@ -271,7 +258,8 @@
   "li": [
     "role",
     "aria-hidden",
-    "data-*"
+    "data-*",
+    "aria-selected"
   ],
   "img": [
     "loading",
@@ -280,7 +268,8 @@
     "srcset",
     "aria-hidden",
     "role",
-    "data-*"
+    "data-*",
+    "fetchpriority"
   ],
   "header": [
     "role",
@@ -336,65 +325,6 @@
     "refx",
     "refy",
     "viewbox"
-  ],
-  "femerge": [
-    "in",
-    "result"
-  ],
-  "femergenode": [
-    "in"
-  ],
-  "feflood": [
-    "flood-color",
-    "flood-opacity",
-    "result"
-  ],
-  "feoffset": [
-    "dx",
-    "dy",
-    "in",
-    "result"
-  ],
-  "feblend": [
-    "in",
-    "in2",
-    "mode",
-    "result"
-  ],
-  "fecolormatrix": [
-    "in",
-    "result",
-    "type",
-    "values"
-  ],
-  "fecomposite": [
-    "in",
-    "in2",
-    "operator",
-    "result"
-  ],
-  "feturbulence": [
-    "basefrequency",
-    "numoctaves",
-    "result",
-    "seed",
-    "stitchtiles",
-    "type"
-  ],
-  "fedisplacementmap": [
-    "in",
-    "in2",
-    "result",
-    "scale",
-    "xchannelselector",
-    "ychannelselector"
-  ],
-  "fedropshadow": [
-    "dx",
-    "dy",
-    "flood-color",
-    "flood-opacity",
-    "stddeviation"
   ],
   "pattern": [
     "class",
@@ -529,24 +459,5 @@
     "novalidate",
     "role",
     "style"
-  ],
-  "iframe": [
-    "src",
-    "title",
-    "width",
-    "height",
-    "name",
-    "loading",
-    "allow",
-    "allowfullscreen",
-    "referrerpolicy",
-    "sandbox",
-    "frameborder",
-    "class",
-    "id",
-    "style",
-    "aria-label",
-    "aria-hidden",
-    "data-*"
   ]
 }

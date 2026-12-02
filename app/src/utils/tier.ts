@@ -45,10 +45,9 @@ export function isStaffLogin(): boolean {
 
 /**
  * The owner's own WordPress account: the one the dashboard's sign-in link
- * made for them (the user meta WebMaven_Cap_Admin_Login::MARKER_META is
- * 'owner', handed over as WEBMAVEN_WP_DATA.user.wpm). Only that account
- * decides money (a refund, a payments setup) from WordPress; the API says
- * it again on each row.
+ * signed them in to, as WPMaven's service says (WEBMAVEN_WP_DATA.user.wpm,
+ * its last answer for this user). Only that account decides money (a refund,
+ * a payments setup) from WordPress; the API says it again on each row.
  */
 export function isOwnerLogin(): boolean {
   return wpData().user?.wpm === 'owner';

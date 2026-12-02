@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Builds dist/wpmaven.zip, the WPMaven plugin as WordPress.org ships it,
-# from this repository:
+# Builds dist/wpmaven-ai.zip, the WPMaven plugin as WordPress.org ships it
+# (its slug there is wpmaven-ai), from this repository:
 #
 #   bash build.sh                 installs the app's packages (npm ci), then builds
 #   SKIP_INSTALL=1 bash build.sh  builds with the packages already installed
@@ -23,7 +23,8 @@ if [ -z "$VERSION" ]; then
     echo "❌ Could not read Version from plugin/wpmaven.php"
     exit 1
 fi
-OUT="dist/wpmaven"
+SLUG="wpmaven-ai"
+OUT="dist/$SLUG"
 
 echo "🚀 Building WPMaven ${VERSION}..."
 rm -rf dist
@@ -54,7 +55,18 @@ cp -r plugin/. "$OUT/"
 sed -E "s/^(Stable tag:[[:space:]]*).*/\1${VERSION}/" "$OUT/readme.txt" > "$OUT/readme.txt.new"
 mv "$OUT/readme.txt.new" "$OUT/readme.txt"
 
-echo "📦 Creating the zip..."
-(cd dist && zip -9 -X -r -q wpmaven.zip wpmaven -x "*.DS_Store" "*/README.md" "*/CHANGELOG.md")
+# A vendored script's last line names its source map (marked.umd.js.map,
+# purify.min.js.map), which the zip does not ship: that line goes, so no file
+# points to one that is not there. The code itself stays as released.
+while IFS= read -r -d '' script; do
+    map=$(sed -n -E 's@^//# sourceMappingURL=([^[:space:]]+\.map)[[:space:]]*$@\1@p' "$script" | tail -n 1)
+    if [ -n "$map" ] && [ ! -f "$(dirname "$script")/$map" ]; then
+        sed -E '/^\/\/# sourceMappingURL=/d' "$script" > "$script.new"
+        mv "$script.new" "$script"
+    fi
+done < <(find "$OUT" -name '*.js' -type f -print0)
 
-echo "✅ dist/wpmaven.zip ($(wc -c < dist/wpmaven.zip | tr -d ' ') bytes)"
+echo "📦 Creating the zip..."
+(cd dist && zip -9 -X -r -q "$SLUG.zip" "$SLUG" -x "*.DS_Store" "*/README.md" "*/CHANGELOG.md")
+
+echo "✅ dist/$SLUG.zip ($(wc -c < "dist/$SLUG.zip" | tr -d ' ') bytes)"

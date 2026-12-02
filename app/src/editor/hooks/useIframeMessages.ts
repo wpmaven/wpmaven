@@ -7,7 +7,7 @@ export interface IframeMessage {
 
 type MessageHandler = (payload: Record<string, unknown>) => void;
 
-declare const wmeConfig: {
+declare const wpmavenEditorConfig: {
 	siteOrigin?: string;
 	siteUrl: string;
 	restUrl: string;
@@ -29,7 +29,7 @@ export function useIframeMessages(handlers: Record<string, MessageHandler>) {
 	handlersRef.current = handlers;
 
 	// Derive the expected origin from siteOrigin or siteUrl.
-	const expectedOrigin = wmeConfig.siteOrigin || new URL(wmeConfig.siteUrl).origin;
+	const expectedOrigin = wpmavenEditorConfig.siteOrigin || new URL(wpmavenEditorConfig.siteUrl).origin;
 
 	useEffect(() => {
 		function onMessage(event: MessageEvent) {

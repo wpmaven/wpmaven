@@ -239,7 +239,7 @@ export function imageLabel(sel: BindingSelection): string {
 export function siteOrigin(): string {
   const w = window as any;
   try {
-    return new URL(w.wmeConfig?.siteOrigin || w.WEBMAVEN_WP_DATA?.editor?.siteOrigin || window.location.origin).origin;
+    return new URL(w.wpmavenEditorConfig?.siteOrigin || w.WEBMAVEN_WP_DATA?.editor?.siteOrigin || window.location.origin).origin;
   } catch {
     return window.location.origin;
   }

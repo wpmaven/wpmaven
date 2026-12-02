@@ -8,10 +8,11 @@
 if (!defined('ABSPATH')) exit;
 
 require_once __DIR__ . '/class-webmaven-log.php';
+require_once __DIR__ . '/class-webmaven-content-gate.php';
 require_once __DIR__ . '/class-webmaven-option-allowlist.php';
 
-require_once __DIR__ . '/class-webmaven-files.php';
 require_once __DIR__ . '/class-webmaven-svg.php';
+require_once __DIR__ . '/class-webmaven-language-tag.php';
 
 // The WPForms definition behind a designed form follows the page (1.4.0).
 require_once __DIR__ . '/class-webmaven-designed-forms.php';
@@ -26,20 +27,32 @@ class WebMaven_Webhook_Actions {
         $this->plugin = $plugin;
     }
 
-    /**
-     * Delegate calls to the main plugin class for methods not yet extracted.
-     * (create_post, install_plugin, execute_command, etc.)
-     */
-    public function __call($name, $arguments) {
-        // Try main plugin first
-        if ($this->plugin && method_exists($this->plugin, $name)) {
-            return call_user_func_array([$this->plugin, $name], $arguments);
+    /** The plugin's commands (WebMaven_WordPress_Commands), which a few actions run. */
+    private function commands() {
+        if ($this->plugin && isset($this->plugin->wp_commands) && $this->plugin->wp_commands) {
+            return $this->plugin->wp_commands;
         }
-        // Try wp_commands
-        if ($this->plugin && $this->plugin->wp_commands && method_exists($this->plugin->wp_commands, $name)) {
-            return call_user_func_array([$this->plugin->wp_commands, $name], $arguments);
-        }
-        throw new \BadMethodCallException("Method {$name} not found"); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        throw new \BadMethodCallException('The plugin\'s commands are not loaded.');
+    }
+
+    /** create_post, as the commands write it (create_page builds on it). */
+    public function create_post($args) {
+        return $this->commands()->create_post($args);
+    }
+
+    /** One command of execute_command's list. */
+    public function execute_command($command, $args) {
+        return $this->commands()->execute_command($command, $args);
+    }
+
+    /** The pages WooCommerce is assigned to. */
+    public function woocommerce_page_ids() {
+        return $this->commands()->woocommerce_page_ids();
+    }
+
+    /** A plugin's main file by its folder name, or null. */
+    public function find_plugin_file($slug) {
+        return $this->commands()->find_plugin_file($slug);
     }
 
     // ===== CONTENT RETRIEVAL =====
@@ -54,11 +67,9 @@ class WebMaven_Webhook_Actions {
         }
 
         $post_id = intval($params['post_id']);
-        $post = get_post($post_id);
-
-        if (!$post) {
-            throw new \Exception('Post not found: ' . $post_id); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
-        }
+        // A post, a page or a product the account may read, as the other
+        // generic post commands (WebMaven_WordPress_Commands::allowed_post).
+        $post = WebMaven_WordPress_Commands::allowed_post($post_id, 'read_post', 'read');
 
         $content = $post->post_content;
         $content_source = 'saved';
@@ -159,16 +170,17 @@ class WebMaven_Webhook_Actions {
             'order' => 'DESC',
         ];
 
-        if ($post_type === 'any') {
-            $query_args['post_type'] = ['post', 'page'];
-        } else {
-            $query_args['post_type'] = $post_type;
-        }
+        // Posts and pages by default; otherwise the types asked for that the
+        // generic post commands read (posts, pages and products).
+        $query_args['post_type'] = $post_type === 'any' ? ['post', 'page'] : WebMaven_WordPress_Commands::readable_post_types($post_type);
 
         $posts = get_posts($query_args);
         $results = [];
 
         foreach ($posts as $p) {
+            if (function_exists('current_user_can') && !current_user_can('read_post', $p->ID)) {
+                continue;
+            }
             $content = wp_strip_all_tags($p->post_content);
             $has_images = preg_match('/<img\s/i', $p->post_content) === 1
                        || preg_match('/wp:image/i', $p->post_content) === 1;
@@ -418,23 +430,14 @@ class WebMaven_Webhook_Actions {
      * Create a page via webhook
      * Wrapper around create_post with post_type=page
      */
-    /**
-     * A page by its address: WordPress's get_page_by_path, except where an
-     * add-on answers (a site in several languages, where several pages share
-     * an address word: then the page of $lang, the main language by default,
-     * never another language's).
-     */
+    /** A page by its address, as the commands find it (WebMaven_WordPress_Commands::page_by_path). */
     private static function page_by_path($path, $output = OBJECT, $post_type = 'page', $lang = '') {
-        $found = apply_filters('webmaven_page_by_path', false, (string) $path, (string) $output, $post_type, (string) $lang);
-        if ($found !== false) {
-            return $found;
-        }
-        return get_page_by_path($path, $output, $post_type);
+        return WebMaven_WordPress_Commands::page_by_path($path, $output, $post_type, $lang);
     }
 
     public function webhook_create_page($params) {
-        // A language tag keeps its case (pt-BR), so it is cleaned as text.
-        $lang = isset($params['lang']) && is_string($params['lang']) ? sanitize_text_field($params['lang']) : '';
+        // A language tag keeps its case (pt-BR); anything else is no language.
+        $lang = WebMaven_Language_Tag::clean($params['lang'] ?? '');
 
         // Map page parameters to post parameters. The content is cleaned by
         // create_post (sanitize_llm_content), which keeps the designed markup.
@@ -449,7 +452,9 @@ class WebMaven_Webhook_Actions {
         if (isset($params['slug']) && is_scalar($params['slug'])) {
             $post_params['post_name'] = sanitize_title($params['slug']);
 
-            // Remove default WordPress draft/auto-draft pages that would cause slug collision
+            // A draft at the address the page takes: with upsert, create_post
+            // updates it in place; without, it goes to the trash (never
+            // deleted for good), which frees the address.
             $requested_slug = sanitize_title($params['slug']);
             $existing_page = self::page_by_path($requested_slug, OBJECT, 'page', $lang);
             // Never delete one of WooCommerce's own pages, even as a draft, and
@@ -457,11 +462,13 @@ class WebMaven_Webhook_Actions {
             // protected (protect_existing: the owner's drafts stay).
             // WordPress's untouched privacy draft is replaced in place instead
             // (create_post), so the privacy page keeps its id.
-            if (empty($params['protect_existing']) && empty($params['candidate']) && $existing_page && in_array($existing_page->post_status, ['draft', 'auto-draft'])
+            if (empty($params['upsert']) && empty($params['protect_existing']) && empty($params['candidate']) && $existing_page && in_array($existing_page->post_status, ['draft', 'auto-draft'])
                 && !(class_exists('WebMaven_Default_Content') && WebMaven_Default_Content::untouched_kind($existing_page) !== null)
-                && !in_array((int) $existing_page->ID, $this->woocommerce_page_ids(), true)) {
-                WebMaven_Log::write("[WebMaven Page] Removing default draft page '{$requested_slug}' (ID: {$existing_page->ID}) to claim slug");
-                wp_delete_post($existing_page->ID, true);
+                && !in_array((int) $existing_page->ID, $this->woocommerce_page_ids(), true)
+                && current_user_can('delete_post', (int) $existing_page->ID)
+                && WebMaven_WordPress_Commands::trash_is_on()) {
+                $draft_id = (int) $existing_page->ID;
+                WebMaven_Content_Gate::save(function () use ($draft_id) { return wp_trash_post($draft_id); });
             }
         }
         if (isset($params['excerpt'])) {
@@ -518,25 +525,9 @@ class WebMaven_Webhook_Actions {
             $post_params['featured_image_url'] = esc_url_raw($params['featured_image_url']);
         }
 
-        // Create the page using the existing create_post method
-        $requested_slug = isset($params['slug']) && is_scalar($params['slug']) ? sanitize_text_field((string) $params['slug']) : null;
-        WebMaven_Log::write("[WebMaven Page] Creating page: title='{$post_params['title']}', requested_slug='{$requested_slug}', content_length=" . strlen($post_params['content'] ?? ''));
-
+        // Create the page using the existing create_post method. The answer
+        // carries the slug WordPress gave it.
         $result = $this->create_post($post_params);
-
-        // Log the actual result
-        $actual_slug = $result['post_slug'] ?? 'unknown';
-        WebMaven_Log::write("[WebMaven Page] Page created: ID={$result['post_id']}, actual_slug='{$actual_slug}'");
-
-        if ($requested_slug && $actual_slug !== $requested_slug && $actual_slug !== sanitize_title($requested_slug)) {
-            WebMaven_Log::write("[WebMaven Page] WARNING: Slug mismatch! Requested: '{$requested_slug}', Got: '{$actual_slug}'");
-        }
-
-        // Log content preview for debugging
-        $content_preview = substr($post_params['content'] ?? '', 0, 200);
-        $has_html_sections = strpos($post_params['content'] ?? '', '<section') !== false;
-        $has_container = strpos($post_params['content'] ?? '', 'class="container"') !== false;
-        WebMaven_Log::write("[WebMaven Page] Content analysis: has_sections={$has_html_sections}, has_container={$has_container}, preview='{$content_preview}'");
 
         // Handle meta description if provided
         if (isset($params['meta_description']) && !empty($result['post_id'])) {
@@ -547,6 +538,30 @@ class WebMaven_Webhook_Actions {
         }
 
         return $result;
+    }
+
+    /**
+     * The media type of a file's bytes: PHP's fileinfo when it is there;
+     * without it, the image formats PHP reads itself, and an SVG by its
+     * opening tag (rebuilt as drawing only before it is saved). '' when
+     * neither can tell.
+     */
+    private static function detected_mime(string $bytes): string {
+        if (class_exists('finfo')) {
+            $finfo = new \finfo(FILEINFO_MIME_TYPE);
+            $mime = $finfo->buffer($bytes);
+            return is_string($mime) ? $mime : '';
+        }
+        if (function_exists('getimagesizefromstring')) {
+            $info = @getimagesizefromstring($bytes);
+            if (is_array($info) && !empty($info['mime']) && is_string($info['mime'])) {
+                return $info['mime'];
+            }
+        }
+        if (preg_match('/^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i', substr($bytes, 0, 1024))) {
+            return 'image/svg+xml';
+        }
+        return '';
     }
 
     /**
@@ -583,12 +598,22 @@ class WebMaven_Webhook_Actions {
             throw new Exception('File exceeds 10MB size limit');
         }
 
-        // Validate MIME type using finfo
-        $finfo = new \finfo(FILEINFO_MIME_TYPE);
-        $detected_mime = $finfo->buffer($decoded);
+        // The type is read from the bytes, never from the name.
+        $detected_mime = self::detected_mime($decoded);
+        if ($detected_mime === '') {
+            throw new Exception('The file type could not be recognised on this site.');
+        }
         $allowed_mimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml'];
         if (!in_array($detected_mime, $allowed_mimes, true)) {
             throw new Exception("File type not allowed: {$detected_mime}"); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+        // A name and content that disagree about SVG (picture bytes named
+        // .svg, or an SVG under a picture's name) are refused: the file would
+        // be stored as one type and served as the other. A photo under
+        // another photo format's name is renamed by WordPress itself.
+        $named_svg = (bool) preg_match('/\.svgz?$/i', $filename);
+        if ($named_svg !== ($detected_mime === 'image/svg+xml')) {
+            throw new Exception('The file\'s name and its content are not the same type (' . ($named_svg ? 'named .svg, it is not an SVG' : 'an SVG, it is not named .svg') . '). Nothing was uploaded.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
 
         // An SVG is an XML document that can carry scripts, event handlers,
@@ -606,20 +631,8 @@ class WebMaven_Webhook_Actions {
         $temp_file = wp_tempnam($filename);
         file_put_contents($temp_file, $decoded);
 
-        // Determine mime type from filename or parameters
-        $mime_type = isset($params['mime_type']) && is_string($params['mime_type']) ? sanitize_mime_type($params['mime_type']) : '';
-        if (empty($mime_type)) {
-            $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
-            $mime_types = [
-                'jpg' => 'image/jpeg',
-                'jpeg' => 'image/jpeg',
-                'png' => 'image/png',
-                'gif' => 'image/gif',
-                'webp' => 'image/webp',
-                'svg' => 'image/svg+xml'
-            ];
-            $mime_type = $mime_types[$extension] ?? 'application/octet-stream';
-        }
+        // The type the bytes are, never the one a parameter or the name says.
+        $mime_type = $detected_mime;
 
         // Prepare file array for wp_handle_sideload
         $file_array = [
@@ -649,8 +662,9 @@ class WebMaven_Webhook_Actions {
             'webp'         => 'image/webp',
             'svg'          => 'image/svg+xml',
         ];
-        $svg_filetype_fix = static function ($data, $file, $filename, $allowed_mimes) {
-            if (preg_match('/\.svg$/i', (string) $filename)) {
+        $is_svg = $detected_mime === 'image/svg+xml';
+        $svg_filetype_fix = static function ($data, $file, $filename, $allowed_mimes) use ($is_svg) {
+            if ($is_svg && preg_match('/\.svg$/i', (string) $filename)) {
                 $data['ext']  = 'svg';
                 $data['type'] = 'image/svg+xml';
                 if (empty($data['proper_filename'])) {
@@ -717,7 +731,8 @@ class WebMaven_Webhook_Actions {
             'success' => true,
             'id' => $attachment_id,
             'url' => $upload['url'],
-            'file' => $upload['file'],
+            // The file's name only: where the site keeps its files stays on the site.
+            'file' => wp_basename((string) $upload['file']),
             'mime_type' => $upload['type'],
             'title' => get_the_title($attachment_id),
             'alt' => get_post_meta($attachment_id, '_wp_attachment_image_alt', true),
@@ -1079,6 +1094,9 @@ class WebMaven_Webhook_Actions {
      */
     public function webhook_woocommerce_create_product($params) {
         $params = is_array($params) ? $params : [];
+        // What WooCommerce's own product screen asks to add or change a published product.
+        WebMaven_Remote_Caps::check('publish_products', 'add or change the store\'s products');
+        WebMaven_Remote_Caps::check('edit_others_products', 'add or change the store\'s products');
         $run = function () use ($params) {
             return !empty($params['media_only']) ? $this->product_media_only($params) : $this->upsert_product($params);
         };
@@ -1408,6 +1426,8 @@ class WebMaven_Webhook_Actions {
             $image_named = false;
             $image_set = false;
             $image_error = null;
+            // Every image of the call that could not be added, for the answer.
+            $image_errors = [];
             $named_id = isset($params['image_id']) && is_numeric($params['image_id']) ? (int) $params['image_id'] : 0;
             if ($named_id > 0) {
                 $image_named = true;
@@ -1442,8 +1462,8 @@ class WebMaven_Webhook_Actions {
                                 $image_ids[] = $image_id;
                             }
                         } else {
-                            $error_msg = is_wp_error($image_id) ? $image_id->get_error_message() : 'null result';
-                            WebMaven_Log::write("WebMaven: Failed to upload product image [{$index}] from URL '{$image_url}': {$error_msg}");
+                            $error_msg = is_wp_error($image_id) ? $image_id->get_error_message() : 'The image could not be downloaded';
+                            $image_errors[] = ['index' => $index, 'error' => $error_msg];
                             if ($index === 0) {
                                 $image_error = $image_error !== null ? $image_error . '; ' . $error_msg : $error_msg;
                             }
@@ -1469,7 +1489,12 @@ class WebMaven_Webhook_Actions {
                 }
             }
 
-            $product_id = $product->save();
+            // Every field set above is cleaned (the descriptions through
+            // wp_kses_post); WooCommerce writes the whole product again, and its
+            // other stored text stays as it is (WebMaven_Content_Gate).
+            $product_id = WebMaven_Content_Gate::save(function () use ($product) {
+                return $product->save();
+            });
 
             // Upsert marker: a later call for the same name finds this product.
             $upsert_key = self::product_upsert_key($params['name']);
@@ -1535,7 +1560,10 @@ class WebMaven_Webhook_Actions {
                 if ($image_id === null && $entry['image_url'] !== null) {
                     $image_id = $this->product_image_id_from_url($entry['image_url'], $params['name']);
                     if (!$image_id || is_wp_error($image_id)) {
-                        WebMaven_Log::write("WebMaven: Failed to upload variation image from URL '{$entry['image_url']}'");
+                        $image_errors[] = [
+                            'options' => $entry['options'],
+                            'error' => is_wp_error($image_id) ? $image_id->get_error_message() : 'The image could not be downloaded',
+                        ];
                         $image_id = null;
                     }
                 }
@@ -1594,7 +1622,9 @@ class WebMaven_Webhook_Actions {
                     if ($variation_image !== null) {
                         $variation->set_image_id($variation_image);
                     }
-                    $variation_id = $variation->save();
+                    $variation_id = WebMaven_Content_Gate::save(function () use ($variation) {
+                        return $variation->save();
+                    });
                     update_post_meta($variation_id, self::VARIANT_KEY_META, $key);
                     $variant_pod = $pod['variants'][$key] ?? null;
                     if ($variant_pod !== null) {
@@ -1626,10 +1656,8 @@ class WebMaven_Webhook_Actions {
             // currency (capabilities/store-currency.php); a price naming
             // another currency is reported, and its number kept as sent.
             $store_currency = strtoupper(trim((string) get_option('woocommerce_currency', '')));
+            // Reported in the answer (currency_mismatch), never changed here.
             $currency_mismatch = $price_currency !== null && $store_currency !== $price_currency;
-            if ($currency_mismatch) {
-                WebMaven_Log::write("[WebMaven Product] Price names {$price_currency} but the store sells in " . ($store_currency !== '' ? $store_currency : 'no currency') . '; store currency kept.');
-            }
 
             // Re-read so slug/price reflect what was persisted (incl. variations)
             $product = wc_get_product($product_id) ?: $product;
@@ -1659,6 +1687,9 @@ class WebMaven_Webhook_Actions {
                 'image_set' => $image_set,
                 'image_id' => ((int) $product->get_image_id()) ?: null,
                 'image_error' => $image_named && !$image_set ? ($image_error ?? 'The image could not be set') : null,
+                // Each image the call named that could not be added: the
+                // gallery's by their place in images, the options' by option.
+                'image_errors' => $image_errors,
             ];
             // Only in the connected-site mode, so the legacy shape stays.
             if ($protect) {
@@ -1750,7 +1781,10 @@ class WebMaven_Webhook_Actions {
                 }
             }
             if ($image_set) {
-                $product->save();
+                // Pictures only: the product's stored text stays as it is.
+                WebMaven_Content_Gate::save(function () use ($product) {
+                    return $product->save();
+                });
             }
             if ($design_key !== '') {
                 update_post_meta($id, self::DESIGN_KEY_META, $design_key);
@@ -1795,7 +1829,9 @@ class WebMaven_Webhook_Actions {
                 $image = self::variation_image_for($attributes, $variation_images);
                 if ($image !== null && (int) $variation->get_image_id() !== $image) {
                     $variation->set_image_id($image);
-                    $variation->save();
+                    WebMaven_Content_Gate::save(function () use ($variation) {
+                        return $variation->save();
+                    });
                 }
                 $variant_pod = $pod['variants'][$key] ?? null;
                 if ($variant_pod !== null) {
@@ -2224,30 +2260,32 @@ class WebMaven_Webhook_Actions {
      * monde !" too. Idempotent and fault-tolerant: anything already gone is
      * skipped, per-item failures are logged, nothing is ever fatal.
      *
-     * A connected site (protect_existing): only content never edited since
-     * the install goes, and it goes to the trash, where the owner can bring
-     * it back; a page or post the owner rewrote at the same address stays
-     * and is named in left_alone. A fresh hosted site: the address rule,
-     * deleted for good.
+     * Only a default WordPress left exactly as it wrote it goes: its title,
+     * its words and its date as the install made them, the post without a
+     * comment but WordPress's sample one (WebMaven_Default_Content::
+     * removable_kind). It goes to the trash, where the owner can bring it
+     * back, and only where WPMaven's account may delete it (delete_post). A
+     * page or post the owner rewrote at the same address stays and is named
+     * in left_alone. protect_existing is read for older callers: every site
+     * is treated the same way.
      *
      * Answer: { success, deleted: [slug], defaults: [{ kind, id, action:
-     * 'trashed'|'deleted' }], left_alone (connected sites) }.
+     * 'trashed' }], left_alone }.
      */
     public function webhook_cleanup_default_content($params) {
         $deleted = array();
         $defaults = array();
         $left_alone = array();
-        $protect = !empty($params['protect_existing']);
         if (!class_exists('WebMaven_Default_Content')) {
-            return array('success' => true, 'deleted' => $deleted, 'defaults' => $defaults);
+            return array('success' => true, 'deleted' => $deleted, 'defaults' => $defaults, 'left_alone' => $left_alone);
         }
         $privacy_id = (int) get_option('wp_page_for_privacy_policy', 0);
         foreach (WebMaven_Default_Content::default_posts() as $post) {
             try {
-                $kind = $protect ? WebMaven_Default_Content::untouched_kind($post) : WebMaven_Default_Content::kind_by_address($post);
+                $kind = WebMaven_Default_Content::removable_kind($post);
                 if ($kind === null) {
                     // At a default address but the owner's now (edited since).
-                    if ($protect && WebMaven_Default_Content::kind_by_address($post) !== null
+                    if (WebMaven_Default_Content::kind_by_address($post) !== null
                         && WebMaven_Default_Content::default_kind($post) !== WebMaven_Default_Content::PRIVACY_DRAFT) {
                         $left_alone[] = array('id' => (int) $post->ID, 'slug' => (string) ($post->post_name ?? ''), 'title' => (string) ($post->post_title ?? ''));
                     }
@@ -2259,20 +2297,23 @@ class WebMaven_Webhook_Actions {
                     continue;
                 }
                 $slug = (string) ($post->post_name ?? '');
-                $done = $protect ? wp_trash_post((int) $post->ID) : wp_delete_post((int) $post->ID, true); // force = skip trash + drop its comments
+                $sample_id = (int) $post->ID;
+                // Without WordPress's trash it would be deleted for good: it stays.
+                if (!current_user_can('delete_post', $sample_id) || !WebMaven_WordPress_Commands::trash_is_on()) {
+                    $left_alone[] = array('id' => $sample_id, 'slug' => $slug, 'title' => (string) ($post->post_title ?? ''));
+                    continue;
+                }
+                // To the trash WordPress saves the post again: its content stays as stored.
+                $done = WebMaven_Content_Gate::save(function () use ($sample_id) { return wp_trash_post($sample_id); });
                 if ($done) {
                     $deleted[] = $slug;
-                    $defaults[] = array('kind' => $kind, 'id' => (int) $post->ID, 'action' => $protect ? 'trashed' : 'deleted');
+                    $defaults[] = array('kind' => $kind, 'id' => $sample_id, 'action' => 'trashed');
                 }
             } catch (\Throwable $e) {
-                WebMaven_Log::write('WebMaven: cleanup_default_content failed for #' . (int) ($post->ID ?? 0) . ': ' . $e->getMessage());
+                WebMaven_Log::write('sample content #' . (int) ($post->ID ?? 0) . ' could not be removed: ' . $e->getMessage());
             }
         }
-        $out = array('success' => true, 'deleted' => $deleted, 'defaults' => $defaults);
-        if ($protect) {
-            $out['left_alone'] = $left_alone;
-        }
-        return $out;
+        return array('success' => true, 'deleted' => $deleted, 'defaults' => $defaults, 'left_alone' => $left_alone);
     }
 
     /**
@@ -2282,6 +2323,8 @@ class WebMaven_Webhook_Actions {
      * attachment id; missing/invalid ones are skipped. Idempotent, never fatal.
      */
     public function webhook_set_site_identity($params) {
+        // The logo and the icon are the site's look (the Customizer's site identity).
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s logo or icon');
         $result = array('custom_logo_set' => false, 'site_icon_set' => false);
 
         $logo_id = isset($params['custom_logo']) ? intval($params['custom_logo']) : 0;
@@ -2321,9 +2364,27 @@ class WebMaven_Webhook_Actions {
             return array('success' => false, 'error' => 'coupon needs a code and an amount');
         }
         $type = ($params['kind'] ?? 'percent') === 'fixed' ? 'fixed_cart' : 'percent';
+        if ($type === 'percent' && $amount > 100) {
+            return array('success' => false, 'code' => 'VALIDATION', 'error' => 'A coupon can take at most 100% off.');
+        }
         // post_exists() is admin-only (undefined outside wp-admin includes);
         // Woo's own code->id lookup is the context-safe upsert key.
         $existing = function_exists('wc_get_coupon_id_by_code') ? (int) wc_get_coupon_id_by_code($code) : 0;
+        if ($existing) {
+            // A coupon the owner made keeps its settings: WPMaven refreshes
+            // only the coupons it made itself (COUPON_MARK). One already set
+            // exactly as this would set it is answered as it is.
+            if (!get_post_meta($existing, self::COUPON_MARK, true)) {
+                if ((string) get_post_meta($existing, 'discount_type', true) === $type && (string) get_post_meta($existing, 'coupon_amount', true) === (string) $amount
+                    && (string) get_post_meta($existing, 'usage_limit_per_user', true) === '1' && (string) get_post_meta($existing, 'individual_use', true) === 'no') {
+                    return array('success' => true, 'id' => $existing, 'code' => $code, 'type' => $type, 'amount' => $amount);
+                }
+                return array('success' => false, 'code' => 'CODE_TAKEN', 'error' => 'The code "' . $code . '" is already used by a coupon of the store, which WPMaven leaves as it is. Choose another code, or change that coupon in WooCommerce.');
+            }
+            WebMaven_Remote_Caps::check('edit_post', 'change the coupon ' . $code, $existing);
+        } else {
+            WebMaven_Remote_Caps::check('publish_shop_coupons', 'add a coupon to the store');
+        }
         $coupon_id = $existing ? $existing : wp_insert_post(array(
             'post_title' => $code,
             'post_status' => 'publish',
@@ -2332,6 +2393,7 @@ class WebMaven_Webhook_Actions {
         if (is_wp_error($coupon_id) || !$coupon_id) {
             return array('success' => false, 'error' => 'coupon insert failed');
         }
+        update_post_meta($coupon_id, self::COUPON_MARK, 1);
         update_post_meta($coupon_id, 'discount_type', $type);
         update_post_meta($coupon_id, 'coupon_amount', (string) $amount);
         update_post_meta($coupon_id, 'usage_limit_per_user', '1');
@@ -2348,6 +2410,9 @@ class WebMaven_Webhook_Actions {
      * form matches what visitors type. '' when no letter or digit is left.
      * Pure apart from sanitize_text_field (tests stub it).
      */
+    /** Post meta on the coupons create_coupon made: the only ones it changes again. */
+    const COUPON_MARK = '_webmaven_coupon';
+
     public static function coupon_code_from($raw) {
         $raw = is_scalar($raw) ? (string) $raw : '';
         $code = (string) preg_replace('/[^A-Z0-9_-]/', '', strtoupper(sanitize_text_field($raw)));
@@ -2427,6 +2492,7 @@ class WebMaven_Webhook_Actions {
      * (sha256) for the edit engine's drift guard.
      */
     public function webhook_create_form($params) {
+        WebMaven_Designed_Forms::check_can_write();
         // `intent` is the reference name; the legacy `type` alias keeps working
         $form_type = sanitize_key($params['intent'] ?? $params['type'] ?? 'contact');
         $title = !empty($params['title']) && is_scalar($params['title']) ? sanitize_text_field((string) $params['title']) : '';
@@ -2582,32 +2648,9 @@ class WebMaven_Webhook_Actions {
      * its anti-spam token and honeypot.
      */
     public function create_wpforms_form($title, $fields, $builder_options = [], $existing_id = 0) {
-        // Make WPForms defer visual styling to the generated theme. WPForms'
-        // default "modern markup" colors each form via a per-form, ID-scoped
-        // inline <style> (specificity 1,x,x) that beats the theme's class-based
-        // plugin style baseline, so forms keep WPForms' stock colors instead of
-        // the brand's. Classic markup styles via equal-specificity class
-        // selectors the theme's stylesheet overrides, and "base styling only"
-        // (disable-css = 2) keeps WPForms' layout while the theme owns colors,
-        // borders and the submit button. Guarded so we never clobber a choice
-        // the site owner made later in WPForms settings.
-        $wpf_settings = get_option('wpforms_settings', []);
-        if (!is_array($wpf_settings)) {
-            $wpf_settings = [];
-        }
-        $wpf_changed = false;
-        if (!array_key_exists('modern-markup', $wpf_settings)) {
-            $wpf_settings['modern-markup'] = 0;
-            $wpf_changed = true;
-        }
-        if (!array_key_exists('disable-css', $wpf_settings)) {
-            $wpf_settings['disable-css'] = 2;
-            $wpf_changed = true;
-        }
-        if ($wpf_changed) {
-            update_option('wpforms_settings', $wpf_settings);
-        }
-
+        // WPForms' own settings (its markup and its styling) are the owner's:
+        // a designed form ships its own markup, which WPForms only processes,
+        // so nothing here changes them.
         $labels_hidden = !empty($builder_options['labels_hidden']);
         // The design fields at their ids (a designed form's markup posts each
         // field under the id its spec carries), the consent box apart.
@@ -2682,23 +2725,29 @@ class WebMaven_Webhook_Actions {
         WebMaven_Designed_Forms::apply_confirmation($settings, $existing !== null ? $existing_id : 0, $confirmation);
         WebMaven_Designed_Forms::apply_reply_to($settings, $wpforms_fields);
 
-        $form_data = [
+        // Each text that could hold markup through WordPress's kses: the
+        // definition is saved past it below (it is JSON, not HTML).
+        $form_data = WebMaven_Designed_Forms::clean_form_data([
             'field_id' => $field_id,
             'fields' => $wpforms_fields,
             'settings' => $settings,
-        ];
+        ]);
 
         if ($existing !== null) {
             // Upsert: same id, so every shortcode already on the site keeps
             // working. The id inside the config is written in one go (slashed,
             // see below).
             $form_data['id'] = (string) $existing_id;
-            $updated = wp_update_post([
-                'ID' => $existing_id,
-                'post_title' => $title,
-                'post_status' => 'publish',
-                'post_content' => wp_slash(wp_json_encode($form_data)),
-            ], true);
+            // A form's definition is JSON, not HTML: its texts are cleaned as
+            // text above, and HTML kses would break it (WebMaven_Content_Gate).
+            $updated = WebMaven_Content_Gate::save(function () use ($existing_id, $title, $form_data) {
+                return wp_update_post([
+                    'ID' => $existing_id,
+                    'post_title' => $title,
+                    'post_status' => 'publish',
+                    'post_content' => wp_slash(wp_json_encode($form_data)),
+                ], true);
+            });
             if (is_wp_error($updated) || !$updated) {
                 return [
                     'success' => false,
@@ -2724,12 +2773,14 @@ class WebMaven_Webhook_Actions {
         // \u escapes wp_json_encode() writes for non-ASCII text were stripped
         // ("Teléfono" came back as "Telu00e9fono") and an escaped quote in a
         // label broke the stored JSON, so the form would not load.
-        $form_id = wp_insert_post([
-            'post_title' => $title,
-            'post_status' => 'publish',
-            'post_type' => 'wpforms',
-            'post_content' => wp_slash(wp_json_encode($form_data)),
-        ]);
+        $form_id = WebMaven_Content_Gate::save(function () use ($title, $form_data) {
+            return wp_insert_post([
+                'post_title' => $title,
+                'post_status' => 'publish',
+                'post_type' => 'wpforms',
+                'post_content' => wp_slash(wp_json_encode($form_data)),
+            ]);
+        });
 
         if (is_wp_error($form_id)) {
             return [
@@ -2743,10 +2794,12 @@ class WebMaven_Webhook_Actions {
         // id INSIDE the stored config; without this write-back every
         // submission posts wpforms[id]=0 and fails server-side lookup.
         $form_data['id'] = (string) $form_id;
-        wp_update_post([
-            'ID' => $form_id,
-            'post_content' => wp_slash(wp_json_encode($form_data)),
-        ]);
+        WebMaven_Content_Gate::save(function () use ($form_id, $form_data) {
+            return wp_update_post([
+                'ID' => $form_id,
+                'post_content' => wp_slash(wp_json_encode($form_data)),
+            ]);
+        });
         WebMaven_Designed_Forms::record((int) $form_id, array_keys($design), $settings);
 
         return [
@@ -2761,15 +2814,28 @@ class WebMaven_Webhook_Actions {
     }
 
     /**
+     * A text for a Contact Form 7 form or its mail: plain text, its "[" and
+     * "]" turned into "(" and ")", so it never opens or closes a Contact
+     * Form 7 tag.
+     */
+    public static function cf7_text(string $text): string {
+        return strtr(sanitize_text_field($text), ['[' => '(', ']' => ')']);
+    }
+
+    /**
      * Create a Contact Form 7 form, or rewrite $existing_id in place when it
      * is a live Contact Form 7 form (create_form's upsert by name).
      */
     public function create_cf7_form($title, $fields, $existing_id = 0) {
         $form_parts = [];
         $mail_parts = [];
+        // Contact Form 7 reads "[" and "]" as the start and end of its tags:
+        // a text from the call never holds one, so it can never add a tag.
+        $title = self::cf7_text((string) $title);
 
         foreach ($fields as $field) {
-            $tag_name = sanitize_title($field['label'] ?? 'field');
+            $field['label'] = self::cf7_text((string) ($field['label'] ?? ''));
+            $tag_name = sanitize_title($field['label'] !== '' ? $field['label'] : 'field');
             $required = !empty($field['required']) ? '*' : '';
 
             switch ($field['type'] ?? 'text') {
@@ -2789,7 +2855,7 @@ class WebMaven_Webhook_Actions {
                     // Options from the reference `options` shape (legacy alias:
                     // choices), quoted for the CF7 tag syntax.
                     $select_options = array_map(function ($opt) {
-                        return '"' . str_replace('"', '', sanitize_text_field($opt)) . '"';
+                        return '"' . str_replace('"', '', self::cf7_text(is_scalar($opt) ? (string) $opt : '')) . '"';
                     }, (array) ($field['options'] ?? $field['choices'] ?? []));
                     $options_part = $select_options ? ' ' . implode(' ', $select_options) : '';
                     $form_parts[] = '<label>' . esc_html($field['label']) . "\n    [select{$required} {$tag_name}{$options_part}]</label>";
@@ -2839,7 +2905,11 @@ class WebMaven_Webhook_Actions {
                     'use_html' => false,
                 ],
             ]);
-            $cf7_form->save();
+            // The labels are escaped above; an existing form's other stored
+            // text stays as it is (WebMaven_Content_Gate).
+            WebMaven_Content_Gate::save(function () use ($cf7_form) {
+                return $cf7_form->save();
+            });
 
             $form_id = $cf7_form->id();
             return [
@@ -2977,6 +3047,7 @@ class WebMaven_Webhook_Actions {
                 'error' => 'WooCommerce is not active'
             ];
         }
+        WebMaven_Remote_Caps::check('publish_products', 'add or change the store\'s products');
         if (!class_exists('WC_Product_PW_Gift_Card') || !isset($GLOBALS['pw_gift_cards'])) {
             return [
                 'success' => false,
@@ -3015,7 +3086,9 @@ class WebMaven_Webhook_Actions {
                 $created = false;
                 if ($product->get_status() !== 'publish') {
                     $product->set_status('publish');
-                    $product->save();
+                    WebMaven_Content_Gate::save(function () use ($product) {
+                        return $product->save();
+                    });
                 }
             } else {
                 $product = new \WC_Product_PW_Gift_Card();
@@ -3024,7 +3097,9 @@ class WebMaven_Webhook_Actions {
                     $product->set_description(wp_kses_post($params['description']));
                 }
                 $product->set_status('publish');
-                $product->save();
+                WebMaven_Content_Gate::save(function () use ($product) {
+                    return $product->save();
+                });
                 $created = true;
             }
 
@@ -3095,7 +3170,8 @@ class WebMaven_Webhook_Actions {
         if (filter_var($host, FILTER_VALIDATE_IP)) {
             $ips[] = $host;
         } else {
-            $v4 = @gethostbynamel($host);
+            // A host may disable gethostbynamel: no answer, so fail closed below.
+            $v4 = function_exists('gethostbynamel') ? @gethostbynamel($host) : false;
             if (is_array($v4)) { $ips = array_merge($ips, $v4); }
             if (function_exists('dns_get_record')) {
                 $aaaa = @dns_get_record($host, DNS_AAAA);
@@ -3121,15 +3197,14 @@ class WebMaven_Webhook_Actions {
         require_once ABSPATH . 'wp-admin/includes/image.php';
 
         // Validate URL
+        // Each refusal is returned to the caller, which says why.
         if (!filter_var($url, FILTER_VALIDATE_URL)) {
-            WebMaven_Log::write("WebMaven: Invalid image URL: {$url}");
             return new \WP_Error('invalid_url', 'Invalid image URL');
         }
 
         // Protocol whitelist
         $scheme = wp_parse_url($url, PHP_URL_SCHEME);
         if (!in_array($scheme, ['http', 'https'], true)) {
-            WebMaven_Log::write("WebMaven: Rejected non-HTTP image URL scheme: {$scheme}");
             return new \WP_Error('invalid_scheme', 'Only HTTP/HTTPS URLs are allowed');
         }
 
@@ -3137,7 +3212,6 @@ class WebMaven_Webhook_Actions {
         // link-local or reserved addresses (incl. the cloud metadata IP), and make
         // redirects re-validate the same way (reject_unsafe_urls).
         if (!$this->wm_url_host_is_public($url)) {
-            WebMaven_Log::write("WebMaven: Rejected SSRF-unsafe image URL: {$url}");
             return new \WP_Error('blocked_host', 'Image URL resolves to a private or reserved address');
         }
         $wm_safe_http = static function ($args) {
@@ -3157,7 +3231,6 @@ class WebMaven_Webhook_Actions {
         $filesize = filesize($tmp);
         if ($filesize > 10 * 1024 * 1024) {
             wp_delete_file($tmp);
-            WebMaven_Log::write("WebMaven: Image too large ({$filesize} bytes): {$url}");
             return new \WP_Error('file_too_large', 'Image exceeds 10MB limit');
         }
 
@@ -3210,10 +3283,14 @@ class WebMaven_Webhook_Actions {
         if (!$page_id) {
             throw new \Exception('page_id, slug, or title required to set homepage');
         }
-        if (!get_post($page_id)) {
+        $page = get_post($page_id);
+        if (!$page || $page->post_type !== 'page' || $page->post_status === 'trash') {
             throw new \Exception("Page {$page_id} not found"); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         $this->refuse_owners_page_if_protected($params, $page_id, 'make the homepage of');
+        // The front page and the posts page are the site's look; the page itself is changed too.
+        WebMaven_Remote_Caps::check('edit_theme_options', 'choose the site\'s home page');
+        WebMaven_Remote_Caps::check('edit_post', 'make page ' . (int) $page_id . ' the site\'s home page', (int) $page_id);
         // The setting before this call: the owner's one-click switch keeps
         // it, so the old front page can be put back (restore_front).
         $previous = class_exists('WebMaven_Front_Page') ? WebMaven_Front_Page::setting() : null;
@@ -3264,6 +3341,9 @@ class WebMaven_Webhook_Actions {
         // WPMaven made (the AI marker) may be wired while protect_existing
         // is on (2026-09-22; finalize_site applies the same rule).
         $this->refuse_owners_page_if_protected($params, $page_id, 'make the posts page of');
+        // The front page and the posts page are the site's look; the page itself is changed too.
+        WebMaven_Remote_Caps::check('edit_theme_options', 'choose the site\'s posts page');
+        WebMaven_Remote_Caps::check('edit_post', 'make page ' . (int) $page_id . ' the site\'s posts page', (int) $page_id);
         // WordPress treats page_for_posts == page_on_front as invalid (the front
         // page wins, the archive is lost) — reject the collision.
         if ((int) get_option('page_on_front') === $page_id) {
@@ -3311,6 +3391,9 @@ class WebMaven_Webhook_Actions {
         if (!$post_id) {
             throw new \Exception('post_id is required');
         }
+        // The revisions of a post, a page or a product the account may edit,
+        // as WordPress's own revisions screen asks.
+        WebMaven_WordPress_Commands::allowed_post($post_id, 'edit_post', 'read');
         $limit = isset($params['limit']) ? max(1, min((int) $params['limit'], 50)) : 10;
 
         $revisions = wp_get_post_revisions($post_id, [
@@ -3331,312 +3414,6 @@ class WebMaven_Webhook_Actions {
             ];
         }
         return ['post_id' => $post_id, 'revisions' => $out];
-    }
-
-    // ── Backups ─────────────────────────────────────────────────────────
-
-    /**
-     * Keep a directory under uploads private: an index.php so a listing shows
-     * nothing, and a .htaccess that denies every request on Apache (the
-     * uploads tree is served as static files, and a database dump holds every
-     * option value, token and password hash). Written each time, so a
-     * directory created before 2026-09-22 is covered too. nginx does not read
-     * .htaccess; the archive's random name is the second line there.
-     */
-    private function protect_private_dir(string $dir, bool $deny = true): void {
-        if (!is_dir($dir)) return;
-        if (!file_exists($dir . '/index.php')) {
-            @file_put_contents($dir . '/index.php', "<?php\n// Silence is golden.\n");
-        }
-        if ($deny && !file_exists($dir . '/.htaccess')) {
-            @file_put_contents(
-                $dir . '/.htaccess',
-                "# WPMaven: backup archives are never served.\n"
-                . "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n"
-                . "<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n"
-            );
-        }
-    }
-
-    /** An unguessable suffix for an archive name (a timestamp alone is guessable to the second). */
-    private function archive_nonce(): string {
-        if (function_exists('wp_generate_password')) {
-            $s = (string) wp_generate_password(24, false, false);
-            if (preg_match('/^[A-Za-z0-9]{24}$/', $s)) return $s;
-        }
-        try {
-            return bin2hex(random_bytes(12));
-        } catch (\Throwable $e) {
-            return substr(str_shuffle(str_repeat('abcdefghijklmnopqrstuvwxyz0123456789', 2)), 0, 24);
-        }
-    }
-
-    /**
-     * Create a backup on the site: the database dumped (compressed) and the
-     * uploads folder zipped into one archive under
-     * wp-content/uploads/wpmaven/backups/ (WebMaven_Backup_Retention::DIR),
-     * a private folder. Nothing is sent anywhere: the answer gives the
-     * archive's local path (gcsPath, a file:// address, the name the API
-     * reads) and its size.
-     */
-    public function webhook_backup_create($params) {
-        $note = isset($params['note']) && is_scalar($params['note']) ? sanitize_text_field((string) $params['note']) : null;
-        // The archives this call must keep while it writes (`keep`, sent by
-        // the WPMaven API only for a restore of one of them, which makes this
-        // backup first): never removed to make room or by the retention
-        // below. Only names of our archives, at most five; absent, nothing
-        // changes.
-        $keep = WebMaven_Backup_Retention::keep_on_request(isset($params['keep']) ? $params['keep'] : null);
-        $upload_info = wp_upload_dir();
-        // {uploads}/wpmaven/backups; the folder releases before 1.12.0 used
-        // is still kept bounded with it.
-        $folders = WebMaven_Backup_Retention::folders($upload_info['basedir']);
-        $backup_root = $folders[0];
-        wp_mkdir_p($backup_root);
-        if (!wp_is_writable($backup_root)) {
-            return ['success' => false, 'error' => "Backup directory not writable: $backup_root"];
-        }
-        $this->protect_private_dir(dirname($backup_root), false);
-        $this->protect_private_dir($backup_root);
-
-        // The folder stays bounded, or a site's disk would fill one backup at
-        // a time. A staging
-        // folder left by a backup that never finished holds a whole database
-        // dump: those go first, after a day. Then, when the server tells its
-        // free space and there is clearly no room for an archive the size of
-        // the last one, the oldest archive goes first (two always stay to
-        // fall back on while this one is written); still no room, and the
-        // backup is refused instead of filling the disk the site runs on.
-        WebMaven_Backup_Retention::sweep_stale_stages($folders);
-        $room = WebMaven_Backup_Retention::make_room($folders, $keep);
-        if ($room['problem'] !== null) {
-            return ['success' => false, 'error' => $room['problem'], 'pruned' => $room['removed']];
-        }
-
-        // The archive holds every option value (the plugin's tokens, every
-        // other plugin's keys) and every password hash, under wp-content/
-        // uploads, which the web server serves. The name carries a random
-        // part so it cannot be guessed from the time the backup was taken,
-        // and the directory denies requests (protect_private_dir).
-        $stamp = gmdate('Ymd-His') . '-' . $this->archive_nonce();
-        $stage_dir = $backup_root . '/.stage-' . $stamp;
-        wp_mkdir_p($stage_dir);
-
-        // 1. DB dump: compressed as it is written, under a random name in the
-        // denied folder, never a plain .sql file; it goes once it is in the zip.
-        $sql_path = $stage_dir . '/' . $this->archive_nonce() . '.sql.gz';
-        $db_dumped = $this->dump_database($sql_path);
-        if (!$db_dumped['ok']) {
-            $this->rmrf($stage_dir);
-            return ['success' => false, 'error' => 'DB dump failed: ' . $db_dumped['error']];
-        }
-
-        // 2. Zip uploads dir + db dump together
-        if (!class_exists('ZipArchive')) {
-            $this->rmrf($stage_dir);
-            return ['success' => false, 'error' => 'ZipArchive not available; cannot create backup'];
-        }
-        $archive = $backup_root . "/backup-{$stamp}.zip";
-        $zip = new \ZipArchive();
-        if ($zip->open($archive, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
-            $this->rmrf($stage_dir);
-            return ['success' => false, 'error' => 'Could not open archive for writing'];
-        }
-        $zip->addFile($sql_path, self::ARCHIVE_DUMP);
-        if ($note) {
-            $zip->addFromString('NOTE.txt', $note);
-        }
-        $zip->addFromString('META.json', wp_json_encode([
-            'created_at' => gmdate('c'),
-            'wp_version' => get_bloginfo('version'),
-            'site_url' => get_site_url(),
-            'home_url' => get_home_url(),
-            'note' => $note,
-        ]));
-        // Walk uploads/ but skip the backup dir itself.
-        $this->add_dir_to_zip($zip, $upload_info['basedir'], 'uploads', $backup_root);
-        $zip->close();
-        $this->rmrf($stage_dir);
-
-        $size = filesize($archive);
-        if (!$size) {
-            return ['success' => false, 'error' => 'Archive ended up empty'];
-        }
-
-        // This archive is written: the newest ones stay (this one always),
-        // older ones go. An archive that cannot be removed is logged there
-        // and the backup is reported as made all the same.
-        $retention = WebMaven_Backup_Retention::prune($folders, basename($archive), WebMaven_Backup_Retention::KEEP, $keep);
-
-        // The webhook layer wraps this in `wp_send_json_success({data: $result})`,
-        // so we return the FLAT payload (no extra success/data nesting) — the
-        // API's backupService reads it from `result.response.data.data.{field}`.
-        $gcs_path = 'file://' . $archive;
-        return [
-            'gcsPath' => $gcs_path,
-            'sizeBytes' => $size,
-            'created_at' => gmdate('c'),
-            'note' => $note,
-            'archive' => basename($archive),
-            // The older archives this backup replaced, by file name (the ones
-            // that went to make room first): a restore of one of them answers
-            // that it is no longer on the site.
-            'kept' => WebMaven_Backup_Retention::KEEP,
-            'pruned' => array_values(array_merge($room['removed'], $retention['removed'])),
-        ];
-    }
-
-    /**
-     * List local backups for visibility / debugging: the backups folder's,
-     * and those a release before 1.12.0 left in its older folder.
-     */
-    public function webhook_backup_list($params) {
-        $upload_info = wp_upload_dir();
-        // How many archives the folders keep, and that a backup_create can
-        // be asked to keep one more while it writes (`keep`): the WPMaven API
-        // reads this before a restore, so an older plugin is never asked.
-        $retention = ['kept' => WebMaven_Backup_Retention::KEEP, 'keep_on_request' => true];
-        $files = [];
-        foreach (WebMaven_Backup_Retention::folders($upload_info['basedir']) as $backup_root) {
-            if (is_dir($backup_root)) {
-                $files = array_merge($files, glob($backup_root . '/backup-*.zip') ?: []);
-            }
-        }
-        $rows = [];
-        foreach ($files as $f) {
-            $rows[] = [
-                'archive' => basename($f),
-                'gcsPath' => 'file://' . $f,
-                'sizeBytes' => filesize($f),
-                'mtime' => gmdate('c', filemtime($f)),
-            ];
-        }
-        usort($rows, fn($a, $b) => strcmp($b['mtime'], $a['mtime']));
-        return ['backups' => $rows] + $retention;
-    }
-
-    // ── Backup helpers ──────────────────────────────────────────────────
-
-    /**
-     * The database dump, through wpdb, unless another plugin made it already
-     * (webmaven_backup_dump_database). Returns { ok: bool, error?: string }.
-     */
-    private function dump_database(string $sql_path): array {
-        $done = apply_filters('webmaven_backup_dump_database', null, $sql_path);
-        if (is_array($done) && !empty($done['ok'])) {
-            return $done;
-        }
-        return $this->dump_database_wpdb($sql_path);
-    }
-
-    /**
-     * Pure-PHP fallback using wpdb. Slow on big sites but no exec()
-     * dependency. Includes only WP core tables (prefix-matched).
-     */
-    // A database dump is written a line at a time, compressed as it goes: it
-    // can be larger than PHP's memory, and WordPress's filesystem API reads
-    // and writes whole files only. The file is the backup's own, in the
-    // denied backups folder.
-    private function dump_database_wpdb(string $sql_path): array {
-        global $wpdb;
-        if (!function_exists('gzopen')) return ['ok' => false, 'error' => 'zlib is not available; cannot compress the dump'];
-        $fp = @gzopen($sql_path, 'wb6');
-        if (!$fp) return ['ok' => false, 'error' => 'cannot open dump file for writing'];
-        try {
-            $tables = $wpdb->get_col($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the site's own tables listed for the backup the owner asked for, which no WordPress function dumps; read as the database is now
-                'SHOW TABLES LIKE %s',
-                $wpdb->esc_like($wpdb->prefix) . '%',
-            ));
-            gzwrite($fp, self::WPDB_DUMP_HEADER . gmdate('c') . "\n");
-            gzwrite($fp, self::WPDB_DUMP_PERCENT_SAFE . "\n");
-            gzwrite($fp, "SET FOREIGN_KEY_CHECKS=0;\n\n");
-            foreach ($tables as $table) {
-                $create = $wpdb->get_row($wpdb->prepare('SHOW CREATE TABLE %i', $table), ARRAY_N); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- SHOW CREATE TABLE only reads a table's definition, for the backup the owner asked for; nothing changes, and nothing is cached
-                if (!$create) continue;
-                gzwrite($fp, "DROP TABLE IF EXISTS `$table`;\n");
-                gzwrite($fp, $create[1] . ";\n\n");
-                $rows = $wpdb->get_results($wpdb->prepare('SELECT * FROM %i', $table), ARRAY_A); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a table's rows, written into the backup the owner asked for, as the database is now
-                foreach ($rows as $row) {
-                    $cols = array_map(fn($c) => "`$c`", array_keys($row));
-                    $vals = array_map(function ($v) use ($wpdb) {
-                        if ($v === null) return 'NULL';
-                        return "'" . self::dump_literal($wpdb, (string) $v) . "'";
-                    }, array_values($row));
-                    gzwrite($fp, "INSERT INTO `$table` (" . implode(',', $cols) . ") VALUES (" . implode(',', $vals) . ");\n");
-                }
-                gzwrite($fp, "\n");
-            }
-            gzwrite($fp, "SET FOREIGN_KEY_CHECKS=1;\n");
-            gzclose($fp);
-            return ['ok' => true];
-        } catch (\Throwable $e) {
-            @gzclose($fp);
-            return ['ok' => false, 'error' => $e->getMessage()];
-        }
-    }
-
-    /** The database dump's name inside an archive (releases before 1.12.0 wrote a plain db.sql). */
-    const ARCHIVE_DUMP = 'db.sql.gz';
-
-    /** The first line of every dump dump_database_wpdb writes. */
-    const WPDB_DUMP_HEADER = '-- WebMaven backup ';
-
-    /**
-     * The second line of the dumps written since 1.6.0: their values carry
-     * their own % (dump_literal). An older dump lacks it, and only such a
-     * dump has its placeholders turned back when it is restored.
-     */
-    const WPDB_DUMP_PERCENT_SAFE = '-- wm-dump: percent-safe';
-
-    /**
-     * A value escaped for the dump: wpdb's escaping without its placeholder.
-     * Since WordPress 4.8.3, _real_escape() turns every % into a placeholder
-     * unique to the request ({64 hex}) that only that request's queries turn
-     * back. Written to a file and imported by a later request, it stayed in
-     * the restored rows: a % in secret_key changed the key that reads
-     * WPMaven's connection (the site was cut off), and permalinks or a "20%
-     * off" in a post came back with a long hex code instead.
-     */
-    private static function dump_literal($wpdb, string $value): string {
-        $escaped = $wpdb->_real_escape($value);
-        return method_exists($wpdb, 'remove_placeholder_escape')
-            ? $wpdb->remove_placeholder_escape($escaped)
-            : $escaped;
-    }
-
-    /**
-     * Recursively zip a directory, mapping into a target prefix inside
-     * the archive. Skips $skip_dir to avoid backing up our own backups.
-     */
-    private function add_dir_to_zip(\ZipArchive $zip, string $src, string $prefix, ?string $skip_dir = null): void {
-        if (!is_dir($src)) return;
-        $iter = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($src, \FilesystemIterator::SKIP_DOTS),
-            \RecursiveIteratorIterator::SELF_FIRST,
-        );
-        foreach ($iter as $entry) {
-            $path = $entry->getPathname();
-            if ($skip_dir && str_starts_with($path, $skip_dir)) continue;
-            $rel = substr($path, strlen($src) + 1);
-            $rel = str_replace(DIRECTORY_SEPARATOR, '/', $rel);
-            if ($entry->isDir()) {
-                $zip->addEmptyDir($prefix . '/' . $rel);
-            } else {
-                $zip->addFile($path, $prefix . '/' . $rel);
-            }
-        }
-    }
-
-    /** rm -rf without a shell. */
-    private function rmrf(string $path): void {
-        if (!file_exists($path)) return;
-        if (is_file($path) || is_link($path)) { wp_delete_file($path); return; } // only called on staging folders this class builds under uploads
-        $entries = @scandir($path) ?: [];
-        foreach ($entries as $entry) {
-            if ($entry === '.' || $entry === '..') continue;
-            $this->rmrf($path . '/' . $entry);
-        }
-        WebMaven_Files::rmdir($path);
     }
 
 }

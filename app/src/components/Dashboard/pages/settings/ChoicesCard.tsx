@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { GlassCard, Toggle } from '@yotako/webmaven-ui';
 import { dashboardPhrase, isWpmavenSite, siteBrand } from '../../../../utils/brand';
 import { choicesFor, type ChoiceKey } from '../../../../utils/siteChoices';
+import { accountLineText } from '../../../../utils/serviceAccount';
 
 /**
  * What this site shares, the owner's to choose (administrators): visitor
@@ -62,6 +63,7 @@ export default function ChoicesCard() {
       <div data-testid="wm-choices">
         <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text)', margin: '0 0 4px' }}>What your site shares</h2>
         <p style={{ fontSize: 13, color: 'var(--text-dim)', margin: '0 0 12px' }}>Each is off until you turn it on.</p>
+        <p data-testid="wm-choices-account" style={{ fontSize: 13, color: 'var(--text-dim)', margin: '0 0 12px', lineHeight: 1.5 }}>{accountLineText()}</p>
         {failed && (
           <p role="alert" style={{ fontSize: 13, color: 'var(--rose)', margin: 0 }}>Your choices could not be loaded. Try again in a minute.</p>
         )}

@@ -115,16 +115,18 @@ final class WebMaven_SVG {
         }
         // What is saved must be one well-formed SVG document: markup that only
         // looked like attributes (a ">" inside a quoted value) leaves a broken
-        // one, which is refused rather than saved.
-        if (class_exists('DOMDocument')) {
-            $doc = new \DOMDocument();
-            $previous = libxml_use_internal_errors(true);
-            $parsed = $doc->loadXML($clean, LIBXML_NONET);
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
-            if (!$parsed || !$doc->documentElement || strtolower((string) $doc->documentElement->localName) !== 'svg') {
-                return null;
-            }
+        // one, which is refused rather than saved. Without PHP's DOM extension
+        // that cannot be checked, so the SVG is refused too.
+        if (!class_exists('DOMDocument')) {
+            return null;
+        }
+        $doc = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $parsed = $doc->loadXML($clean, LIBXML_NONET);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        if (!$parsed || !$doc->documentElement || strtolower((string) $doc->documentElement->localName) !== 'svg') {
+            return null;
         }
         return $clean;
     }

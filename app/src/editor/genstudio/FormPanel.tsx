@@ -394,7 +394,7 @@ function AfterSending({ env, form, flow }: { env: EditorEnv; form: SiteMapForm; 
     });
     if (r?.status === 'published') env.refreshSiteMap();
   };
-  const adminUrl = ((window as any).wmeConfig?.adminUrl as string | undefined) || '/wp-admin/';
+  const adminUrl = ((window as any).wpmavenEditorConfig?.adminUrl as string | undefined) || '/wp-admin/';
   const saved = flow.state.phase === 'published' && flow.state.result;
   const shown = emailOn ? recipientsLine([...(owner ? [{ address: ownerAddress, isOwner: true }] : []), ...others.map((a) => ({ address: a, isOwner: false }))]) : '';
   return (

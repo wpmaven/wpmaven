@@ -1,7 +1,7 @@
 /**
  * Small pieces the Store, Blog, Media and Messages screens share: the page
  * frame, a side panel, the note shown when changes cannot reach the account,
- * and a loading line. Styles: styles/store.css (wm-store-*).
+ * the note on what needs a plan, and a loading line. Styles: styles/store.css (wm-store-*).
  */
 
 import React, { useEffect, useRef } from 'react';
@@ -31,6 +31,31 @@ export function StorePage({ title, actions, children, testId }: { title: string;
 export function ConnectionNote({ available }: { available: boolean }) {
   if (available) return null;
   return <p className="wm-store-note wm-store-note--warn" role="note" data-testid="store-no-connection">{noConnectionSentence()}</p>;
+}
+
+/**
+ * What a screen does with WordPress alone, and what goes through the account
+ * and needs a plan there (each change through the account is one of its edit
+ * operations, kept so it can be undone), in the site's brand.
+ */
+export type PlanNoteScreen = 'products' | 'posts' | 'media';
+
+export function planNoteSentence(screen: PlanNoteScreen, b: SiteBrand = siteBrand()): string {
+  const account = accountPhrase(b);
+  switch (screen) {
+    case 'products':
+      return `Orders work here with WooCommerce alone. Adding or changing a product goes through ${account}, which keeps each change so you can undo it, and needs a plan.`;
+    case 'posts':
+      return `Opening a post in WordPress's editor works with WordPress alone. Adding a post or changing one from this list goes through ${account}, which keeps each change so you can undo it, and needs a plan.`;
+    case 'media':
+      return `Uploading files, editing their details and deleting an unused one work with WordPress alone. Describing pictures with AI and replacing a picture go through ${account} and need a plan.`;
+  }
+}
+
+/** The plan note, while changes can reach the account (ConnectionNote says the rest). */
+export function PlanNote({ screen, available }: { screen: PlanNoteScreen; available: boolean }) {
+  if (!available) return null;
+  return <p className="wm-store-note" role="note" data-testid="store-plan-note">{planNoteSentence(screen)}</p>;
 }
 
 export function Loading({ label = 'Loading' }: { label?: string }) {

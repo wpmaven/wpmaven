@@ -36,7 +36,9 @@ class WebMaven_OAuth {
         // SECURITY: Generate OAuth state and return auth URL
         register_rest_route('webmaven_wp/v1', '/oauth/initiate', [
             'methods' => 'POST',
-            'permission_callback' => function() { return $this->plugin->current_user_can_use(); },
+            // Only an administrator connects the site: the exchange that
+            // finishes it has the same check.
+            'permission_callback' => function() { return $this->plugin->current_user_can_reach_api(); },
             'callback' => [$this, 'initiate_oauth'],
         ]);
 
@@ -72,17 +74,27 @@ class WebMaven_OAuth {
         // only the authorization code and rely on the stored credentials. Both
         // `clientId`/`clientSecret` shapes (flat or nested under oauthClient)
         // are accepted. Never log the payload: it carries the client secret.
+        $refusal = WebMaven_Link_Guard::encryption_refusal();
+        if ($refusal !== null) {
+            return $refusal;
+        }
         $data = $req->get_json_params();
-        if (!is_array($data) || empty($data['authorizationCode'])) {
+        // Every value read as text, a nested or non-text one as none.
+        $text = function ($value): string {
+            return is_string($value) || is_int($value) ? trim((string) $value) : '';
+        };
+        $code = is_array($data) ? $text($data['authorizationCode'] ?? null) : '';
+        if ($code === '') {
             return new \WP_REST_Response(array(
                 'success' => false,
                 'error' => 'Missing authorization code'
             ), 400);
         }
-
-        $client_id     = $data['oauthClient']['clientId']     ?? $data['clientId']     ?? '';
-        $client_secret = $data['oauthClient']['clientSecret'] ?? $data['clientSecret'] ?? '';
-        $rotating      = !empty($client_id) && !empty($client_secret);
+        $nested = is_array($data['oauthClient'] ?? null) ? $data['oauthClient'] : [];
+        $client_id     = $text($nested['clientId'] ?? null) !== '' ? $text($nested['clientId']) : $text($data['clientId'] ?? null);
+        $client_secret = $text($nested['clientSecret'] ?? null) !== '' ? $text($nested['clientSecret']) : $text($data['clientSecret'] ?? null);
+        $instance_id   = $text($data['instanceId'] ?? null);
+        $rotating      = $client_id !== '' && $client_secret !== '';
 
         $api_client = new WebMaven_WP_API_Client();
         if ($rotating) {
@@ -90,7 +102,7 @@ class WebMaven_OAuth {
             // before saving them, never the other way around.
             $api_client->use_credentials(sanitize_text_field($client_id), sanitize_text_field($client_secret));
         }
-        $token_response = $api_client->exchange_authorization_code($data['authorizationCode']);
+        $token_response = $api_client->exchange_authorization_code($code);
 
         if (empty($token_response['success'])) {
             WebMaven_WP_Error_Handler::log_security_event('oauth_callback_failed', array(
@@ -107,7 +119,7 @@ class WebMaven_OAuth {
             $encrypted_client_secret = WebMaven_WP_Error_Handler::encrypt_data(sanitize_text_field($client_secret));
             if (!$encrypted_client_id || !$encrypted_client_secret) {
                 WebMaven_WP_Error_Handler::log_security_event('oauth_credentials_encryption_failed', array(
-                    'instance_id' => $data['instanceId'] ?? 'unknown',
+                    'instance_id' => $instance_id !== '' ? sanitize_text_field($instance_id) : 'unknown',
                 ));
                 return new \WP_REST_Response(array(
                     'success' => false,
@@ -116,21 +128,15 @@ class WebMaven_OAuth {
             }
             update_option('webmaven_wp_client_id',     $encrypted_client_id);
             update_option('webmaven_wp_client_secret', $encrypted_client_secret);
-            WebMaven_WP_Error_Handler::log_security_event('oauth_credentials_rotated', array(
-                'instance_id' => $data['instanceId'] ?? 'unknown',
-            ));
         }
 
-        update_option('webmaven_wp_authorization_code', sanitize_text_field($data['authorizationCode']));
-        if (!empty($data['instanceId'])) {
-            update_option('webmaven_wp_instance_id', sanitize_text_field($data['instanceId']));
+        update_option('webmaven_wp_authorization_code', sanitize_text_field($code));
+        if ($instance_id !== '') {
+            update_option('webmaven_wp_instance_id', sanitize_text_field($instance_id));
         }
         // Linked: no token given out for this sign-in may link it again.
         WebMaven_Link_Guard::forget_all();
 
-        WebMaven_WP_Error_Handler::log_security_event('oauth_callback_successful', array(
-            'instance_id' => $data['instanceId'] ?? 'unknown'
-        ));
         return new \WP_REST_Response(array(
             'success' => true,
             'message' => 'OAuth callback processed successfully'
@@ -141,7 +147,21 @@ class WebMaven_OAuth {
      * SECURITY: Generate OAuth state and return authorization URL.
      * This prevents CSRF attacks on the OAuth callback.
      */
+    /**
+     * Where the owner authorizes the link: the saved address only when it is
+     * a full http or https one, else the dashboard's. A fresh install saves
+     * '' (the activation default), which would make a relative address.
+     */
+    public static function authorize_url($settings): string {
+        $saved = is_array($settings) && is_string($settings['oauth_authorize_url'] ?? null) ? trim($settings['oauth_authorize_url']) : '';
+        return preg_match('#^https?://[^/\s]+#i', $saved) ? $saved : WEBMAVEN_WP_DASHBOARD_URL . '/oauth/authorize';
+    }
+
     public function initiate_oauth(\WP_REST_Request $req) {
+        $refusal = WebMaven_Link_Guard::encryption_refusal();
+        if ($refusal !== null) {
+            return $refusal;
+        }
         $user_id = get_current_user_id();
 
         // Generate cryptographically secure state parameter
@@ -162,7 +182,7 @@ class WebMaven_OAuth {
         }
 
         // Build OAuth authorization URL
-        $oauth_authorize_url = $settings['oauth_authorize_url'] ?? WEBMAVEN_WP_DASHBOARD_URL . '/oauth/authorize';
+        $oauth_authorize_url = self::authorize_url($settings);
         $redirect_uri = rest_url('webmaven_wp/v1/oauth/exchange');
 
         $auth_url = add_query_arg(array(
@@ -172,10 +192,6 @@ class WebMaven_OAuth {
             'state' => $state,
             'scope' => 'read write conversations files'
         ), $oauth_authorize_url);
-
-        WebMaven_WP_Error_Handler::log_security_event('oauth_initiated', array(
-            'user_id' => $user_id
-        ));
 
         return new \WP_REST_Response(array(
             'success' => true,
@@ -219,6 +235,11 @@ class WebMaven_OAuth {
             ), 403);
         }
 
+        $refusal = WebMaven_Link_Guard::encryption_refusal();
+        if ($refusal !== null) {
+            return $refusal;
+        }
+
         // Get stored OAuth credentials
         $client_id = WebMaven_WP_Error_Handler::decrypt_data(get_option('webmaven_wp_client_id'));
         $client_secret = WebMaven_WP_Error_Handler::decrypt_data(get_option('webmaven_wp_client_secret'));
@@ -230,6 +251,13 @@ class WebMaven_OAuth {
             ), 400);
         }
 
+        // The administrator finishing the sign-in creates WPMaven's own
+        // account, the one WPMaven's changes run as, when it is missing
+        // (WebMaven_Service_Account): it is there before the first call.
+        if (class_exists('WebMaven_Service_Account')) {
+            WebMaven_Service_Account::create();
+        }
+
         // Exchange code for token using the API client
         $api_client = new WebMaven_WP_API_Client();
         $token_response = $api_client->exchange_authorization_code($params['code']);
@@ -238,10 +266,6 @@ class WebMaven_OAuth {
             // The site's tokens are stored (encrypted) by the exchange itself.
             // Never hand a raw token to the browser, and never keep a copy in
             // user meta (1.2.9): both used to happen here.
-            WebMaven_WP_Error_Handler::log_security_event('oauth_exchange_successful', array(
-                'user_id' => get_current_user_id()
-            ));
-
             return new \WP_REST_Response(array(
                 'success' => true,
                 'message' => 'Authorization code exchanged successfully'
@@ -261,8 +285,6 @@ class WebMaven_OAuth {
 
     // Logout handler - Clear tokens from WordPress options
     public function handle_logout(\WP_REST_Request $req) {
-        WebMaven_Log::write('WebMaven WordPress: Logout requested');
-
         try {
             // Clear all authentication-related options
             delete_option('webmaven_wp_access_token');
@@ -278,14 +300,12 @@ class WebMaven_OAuth {
             // A sign-in started before this sign-out cannot link the site.
             WebMaven_Link_Guard::forget_all();
 
-            WebMaven_Log::write('WebMaven WordPress: All authentication tokens and data cleared successfully');
-
             return new \WP_REST_Response([
                 'success' => true,
                 'message' => 'Logout successful'
             ]);
         } catch (Exception $e) {
-            WebMaven_Log::write('WebMaven WordPress: Logout error: ' . $e->getMessage());
+            WebMaven_Log::write('signing out failed: ' . $e->getMessage());
             return new \WP_Error('logout_error', 'Failed to logout', ['status' => 500]);
         }
     }

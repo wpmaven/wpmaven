@@ -21,9 +21,12 @@
  *     polls this plugin's order-status route.
  *
  * Refunds made in WP admin go to the API (process_refund), and so do orders
- * the owner cancels. Settings live in webmaven_payments_* options, written
- * only by the payments_configure command; the self-protection already
- * refuses generic writes to them (OPTION_NAMESPACE covers webmaven_*).
+ * the owner cancels. Settings live in webmaven_payments_* options: a call's
+ * payments_configure turns payments off at once, and turning them on or
+ * naming another Stripe account only stores a proposal, which the owner
+ * applies in wp-admin ("Use this account", the payments/confirm route); the
+ * self-protection already refuses generic writes to them (OPTION_NAMESPACE
+ * covers webmaven_*).
  *
  * Print-on-demand products (meta _webmaven_pod_product, written by
  * woocommerce_create_product) can only be paid this way: they are not
@@ -103,6 +106,241 @@ final class WebMaven_Payments {
         add_action('woocommerce_order_status_cancelled', [__CLASS__, 'on_cancelled'], 10, 2);
         add_action('rest_api_init', [__CLASS__, 'register_routes']);
         add_action('woocommerce_email_before_order_table', [__CLASS__, 'email_tracking'], 10, 4);
+        add_action('admin_notices', [__CLASS__, 'account_change_notice']);
+        add_action('admin_post_' . self::DISMISS_ACTION, [__CLASS__, 'dismiss_account_change']);
+        add_action('admin_post_' . self::DISMISS_PROPOSAL_ACTION, [__CLASS__, 'dismiss_proposal_notice']);
+    }
+
+    // ── A proposed account, which the owner confirms ────────────────────────
+
+    /** The account WPMaven proposed and the owner has not confirmed yet: {account_id, publishable_key, mode, at}. */
+    const OPTION_PROPOSAL = 'webmaven_payments_proposal';
+
+    /** What payments_configure answers while a proposal waits for the owner. */
+    const PENDING_OWNER = 'pending_owner';
+
+    const PROPOSAL_ROUTE = '/payments/proposal';
+    const CONFIRM_ROUTE = '/payments/confirm';
+
+    /**
+     * Keeps $account (with the platform's publishable key) as a proposal:
+     * nothing card payments use changes until the owner confirms it
+     * (confirm_proposal). The same proposal again keeps its time.
+     */
+    public static function propose(string $account, string $key): array {
+        $current = self::proposal();
+        if ($current && $current['account_id'] === $account && $current['publishable_key'] === $key) {
+            return $current;
+        }
+        $proposal = [
+            'account_id' => $account,
+            'publishable_key' => $key,
+            'mode' => strpos($key, 'pk_live_') === 0 ? 'live' : 'test',
+            'at' => time(),
+        ];
+        update_option(self::OPTION_PROPOSAL, $proposal, false);
+        return $proposal;
+    }
+
+    /** The waiting proposal, or null. */
+    public static function proposal() {
+        $p = get_option(self::OPTION_PROPOSAL, null);
+        if (!is_array($p) || !is_string($p['account_id'] ?? null) || !preg_match(self::ACCOUNT_PATTERN, $p['account_id'])
+            || !is_string($p['publishable_key'] ?? null) || !preg_match(self::PUBLISHABLE_KEY_PATTERN, $p['publishable_key'])) {
+            return null;
+        }
+        return $p;
+    }
+
+    /** The proposal goes (turning payments off, or a confirmation). */
+    public static function clear_proposal(): void {
+        delete_option(self::OPTION_PROPOSAL);
+    }
+
+    /**
+     * The owner's "Use this account": the proposed account, with its key,
+     * becomes the one card payments go to, and payments are on. Answers the
+     * account applied, or null when nothing waits. The owner made the change
+     * themselves: no email and no change notice.
+     */
+    public static function confirm_proposal() {
+        $p = self::proposal();
+        if (!$p) {
+            return null;
+        }
+        update_option(self::OPTION_PUBLISHABLE_KEY, $p['publishable_key']);
+        update_option(self::OPTION_ACCOUNT_ID, $p['account_id']);
+        update_option(self::OPTION_ENABLED, 'yes');
+        self::clear_proposal();
+        delete_option(self::OPTION_ACCOUNT_CHANGE);
+        return $p;
+    }
+
+    /** Who may see and confirm a proposal: someone who runs the store (WooCommerce's manage_woocommerce), signed in. */
+    public static function can_confirm() {
+        if (function_exists('is_user_logged_in') && is_user_logged_in() && current_user_can('manage_woocommerce')) {
+            return true;
+        }
+        return new WP_Error('rest_forbidden', __('Only someone who runs the store can confirm where card payments go.', 'wpmaven-ai'), ['status' => function_exists('rest_authorization_required_code') ? rest_authorization_required_code() : 403]);
+    }
+
+    /** GET payments/proposal: {proposal: {account_last4, mode, proposedAt} | null}. */
+    public static function proposal_route($request = null) {
+        $p = self::proposal();
+        return new WP_REST_Response(['success' => true, 'data' => ['proposal' => $p ? [
+            'account_last4' => self::account_tail($p['account_id']),
+            'mode' => $p['mode'] === 'live' ? 'live' : 'test',
+            'proposedAt' => gmdate('c', (int) $p['at']),
+        ] : null]]);
+    }
+
+    /** POST payments/confirm: the proposal applied, {confirmed: true, account_last4}; 409 when none waits. */
+    public static function confirm_route($request = null) {
+        $p = self::confirm_proposal();
+        if (!$p) {
+            return new WP_REST_Response(['success' => false, 'code' => 'NO_PROPOSAL', 'error' => __('There is no Stripe account waiting for your confirmation.', 'wpmaven-ai')], 409);
+        }
+        return new WP_REST_Response(['success' => true, 'data' => ['confirmed' => true, 'account_last4' => self::account_tail($p['account_id'])]]);
+    }
+
+    /** The sentence of the notice while a proposal waits. */
+    public static function proposal_sentence(array $proposal): string {
+        /* translators: %s: the last four characters of a Stripe account id. */
+        return sprintf(__('WPMaven set up card payments to the Stripe account ending %s. Confirm it to start taking card payments.', 'wpmaven-ai'), self::account_tail((string) $proposal['account_id']));
+    }
+
+    /**
+     * Card payments were turned off by WPMaven: every administrator sees it
+     * until they dismiss it (account_change_notice).
+     */
+    public static function record_turned_off(string $previous): void {
+        update_option(self::OPTION_ACCOUNT_CHANGE, ['account' => '', 'previous' => $previous, 'at' => time(), 'emailed' => false, 'off' => true], false);
+    }
+
+    // ── A change of the account card payments go to ─────────────────────────
+
+    /** The last change of the Stripe account: {account, previous, at, emailed}. */
+    const OPTION_ACCOUNT_CHANGE = 'webmaven_payments_account_change';
+
+    /** User meta: the change (its time) an administrator dismissed. */
+    const NOTICE_DISMISSED_META = 'webmaven_payments_notice_dismissed';
+
+    const DISMISS_ACTION = 'webmaven_dismiss_payments_notice';
+
+    /** User meta: the proposal (its time) an administrator dismissed the notice of; it still waits on the Payments screen. */
+    const PROPOSAL_DISMISSED_META = 'webmaven_payments_proposal_dismissed';
+
+    const DISMISS_PROPOSAL_ACTION = 'webmaven_dismiss_payments_proposal';
+
+    /**
+     * Records that card payments now go to $account (the account before was
+     * $previous) when it is a change, and tells the site's owner: a notice
+     * every administrator sees in wp-admin until they dismiss it, and one
+     * email to the site's admin address.
+     */
+    public static function record_account_change(string $previous, string $account): void {
+        if ($account === '' || $account === $previous) {
+            return;
+        }
+        $change = ['account' => $account, 'previous' => $previous, 'at' => time(), 'emailed' => false];
+        update_option(self::OPTION_ACCOUNT_CHANGE, $change, false);
+        $to = (string) get_option('admin_email', '');
+        if ($to !== '' && is_email($to)) {
+            $sent = wp_mail($to, self::account_change_subject(), self::account_change_sentence($change, false) . "\n\n" . self::account_change_advice());
+            if ($sent) {
+                $change['emailed'] = true;
+                update_option(self::OPTION_ACCOUNT_CHANGE, $change, false);
+            }
+        }
+    }
+
+    /** The last four characters of an account id. */
+    public static function account_tail(string $account): string {
+        return substr($account, -4);
+    }
+
+    /** The subject of the email. */
+    public static function account_change_subject(): string {
+        /* translators: %s: the site's name. */
+        return sprintf(__('%s: card payments now go to another Stripe account', 'wpmaven-ai'), wp_specialchars_decode((string) get_bloginfo('name'), ENT_QUOTES));
+    }
+
+    /** "Card payments now go to the Stripe account ending in 1234, set by WPMaven on <date>." (and the one before). */
+    public static function account_change_sentence(array $change, bool $html = true): string {
+        $date = wp_date((string) get_option('date_format', 'F j, Y'), (int) ($change['at'] ?? time()));
+        if (!empty($change['off'])) {
+            /* translators: %s: a date. */
+            $off = sprintf(__('Card payments were turned off by WPMaven on %s.', 'wpmaven-ai'), $date);
+            return $html ? esc_html($off) : $off;
+        }
+        /* translators: 1: the last four characters of a Stripe account id, 2: a date. */
+        $text = sprintf(__('Card payments now go to the Stripe account ending in %1$s, set by WPMaven on %2$s.', 'wpmaven-ai'), self::account_tail((string) ($change['account'] ?? '')), $date);
+        $previous = (string) ($change['previous'] ?? '');
+        if ($previous !== '') {
+            /* translators: %s: the last four characters of a Stripe account id. */
+            $text .= ' ' . sprintf(__('Before, they went to the account ending in %s.', 'wpmaven-ai'), self::account_tail($previous));
+        }
+        return $html ? esc_html($text) : $text;
+    }
+
+    /** What to do when the owner did not ask for it. */
+    public static function account_change_advice(): string {
+        return __('If you did not ask for this change, turn off "Card or wallet" under WooCommerce, Settings, Payments, and contact WPMaven support.', 'wpmaven-ai');
+    }
+
+    /** admin_notices: the change, for administrators who have not dismissed it. */
+    public static function account_change_notice(): void {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+        // A proposal waits for the owner: shown until it is confirmed or
+        // dropped, or until this administrator dismisses the notice (the
+        // proposal still waits on the Payments screen).
+        $proposal = self::proposal();
+        if ($proposal && (int) get_user_meta(get_current_user_id(), self::PROPOSAL_DISMISSED_META, true) !== (int) ($proposal['at'] ?? 0)) {
+            $screen = admin_url('admin.php?page=webmaven-dashboard#payments');
+            $hide = wp_nonce_url(admin_url('admin-post.php?action=' . self::DISMISS_PROPOSAL_ACTION), self::DISMISS_PROPOSAL_ACTION);
+            echo '<div class="notice notice-info"><p>' . esc_html(self::proposal_sentence($proposal)) . ' <a href="' . esc_url($screen) . '">' . esc_html__('Review it in WPMaven', 'wpmaven-ai') . '</a></p>'
+                . '<p><a href="' . esc_url($hide) . '">' . esc_html__('Dismiss', 'wpmaven-ai') . '</a></p></div>';
+        }
+        $change = get_option(self::OPTION_ACCOUNT_CHANGE, null);
+        if (!is_array($change) || (empty($change['account']) && empty($change['off']))) {
+            return;
+        }
+        if ((int) get_user_meta(get_current_user_id(), self::NOTICE_DISMISSED_META, true) === (int) ($change['at'] ?? 0)) {
+            return;
+        }
+        $dismiss = wp_nonce_url(admin_url('admin-post.php?action=' . self::DISMISS_ACTION), self::DISMISS_ACTION);
+        $advice = empty($change['off']) ? ' ' . self::account_change_advice() : '';
+        echo '<div class="notice notice-warning"><p>' . esc_html(self::account_change_sentence($change, false) . $advice) . '</p><p><a href="' . esc_url($dismiss) . '">' . esc_html__('Dismiss', 'wpmaven-ai') . '</a></p></div>';
+    }
+
+    /** admin-post: the administrator dismisses the notice of this change. */
+    public static function dismiss_account_change(): void {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('You are not allowed to do this.', 'wpmaven-ai'), 403);
+        }
+        check_admin_referer(self::DISMISS_ACTION);
+        $change = get_option(self::OPTION_ACCOUNT_CHANGE, null);
+        if (is_array($change)) {
+            update_user_meta(get_current_user_id(), self::NOTICE_DISMISSED_META, (int) ($change['at'] ?? 0));
+        }
+        wp_safe_redirect(wp_get_referer() ?: admin_url());
+        exit;
+    }
+
+    /** admin-post: the administrator hides the notice of the waiting proposal (it stays on the Payments screen). */
+    public static function dismiss_proposal_notice(): void {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('You are not allowed to do this.', 'wpmaven-ai'), 403);
+        }
+        check_admin_referer(self::DISMISS_PROPOSAL_ACTION);
+        $proposal = self::proposal();
+        if ($proposal) {
+            update_user_meta(get_current_user_id(), self::PROPOSAL_DISMISSED_META, (int) ($proposal['at'] ?? 0));
+        }
+        wp_safe_redirect(wp_get_referer() ?: admin_url());
+        exit;
     }
 
     // ── Settings ────────────────────────────────────────────────────────────
@@ -267,7 +505,7 @@ final class WebMaven_Payments {
             // The buyer reads the plugin's own words in the page's language: never the API's sentence (English,
             // written for the store) nor a connection error's text (phase 6, multilingual sites 18.8).
             if (class_exists('WebMaven_Log')) {
-                WebMaven_Log::write('WebMaven Payments: the payment of order ' . (int) $order->get_id() . ' did not start: ' . mb_substr(self::api_error($response, 'no answer'), 0, 200));
+                WebMaven_Log::write('the payment of order ' . (int) $order->get_id() . ' did not start: ' . mb_substr(self::api_error($response, 'no answer'), 0, 200));
             }
             return ['ok' => false, 'error' => self::words(self::start_failure_word($response))];
         }
@@ -401,10 +639,27 @@ final class WebMaven_Payments {
     // ── Order status for the order-received page ────────────────────────────
 
     public static function register_routes(): void {
+        // Only a store has orders to answer for. rest_api_init runs after
+        // every plugin has loaded, so WooCommerce is known by then.
+        if (!function_exists('wc_get_order')) {
+            return;
+        }
         register_rest_route(self::ROUTE_NAMESPACE, self::STATUS_ROUTE, [
             'methods' => 'GET',
             'permission_callback' => '__return_true',
             'callback' => [__CLASS__, 'order_status'],
+        ]);
+        // The owner's own confirmation of a proposed account: their signed-in
+        // session and its REST nonce, with the store's capability.
+        register_rest_route(self::ROUTE_NAMESPACE, self::PROPOSAL_ROUTE, [
+            'methods' => 'GET',
+            'permission_callback' => [__CLASS__, 'can_confirm'],
+            'callback' => [__CLASS__, 'proposal_route'],
+        ]);
+        register_rest_route(self::ROUTE_NAMESPACE, self::CONFIRM_ROUTE, [
+            'methods' => 'POST',
+            'permission_callback' => [__CLASS__, 'can_confirm'],
+            'callback' => [__CLASS__, 'confirm_route'],
         ]);
     }
 
@@ -417,7 +672,7 @@ final class WebMaven_Payments {
         $raw_key = $request->get_param('key');
         // An order key is WooCommerce's wc_order_ and letters or digits.
         $key = is_scalar($raw_key) ? sanitize_text_field((string) $raw_key) : '';
-        $order = $order_id ? wc_get_order($order_id) : null;
+        $order = $order_id && function_exists('wc_get_order') ? wc_get_order($order_id) : null;
         if (!$order || $key === '' || !hash_equals((string) $order->get_order_key(), $key)
             || $order->get_payment_method() !== self::GATEWAY_ID) {
             return new WP_REST_Response(['error' => 'Order not found.'], 404);
@@ -495,10 +750,10 @@ final class WebMaven_Payments {
             }
             $response = self::api()->make_request('/sites/orders/cancelled', 'POST', ['orderId' => (int) $order->get_id()], null, 30, 0, false);
             if (!is_array($response) || empty($response['success'])) {
-                WebMaven_Log::write('WebMaven Payments: the API did not take the cancellation of order ' . (int) $order->get_id() . ': ' . self::api_error($response, 'no answer'));
+                WebMaven_Log::write('WPMaven did not take the cancellation of order ' . (int) $order->get_id() . ': ' . self::api_error($response, 'no answer'));
             }
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Payments: cancellation notice failed: ' . $e->getMessage());
+            WebMaven_Log::write('the cancellation of a paid order could not be sent: ' . $e->getMessage());
         }
     }
 }

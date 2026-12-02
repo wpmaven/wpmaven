@@ -6,4 +6,5 @@ export { OperatorFace, hasOperatorFace } from './faces';
 export type { OperatorFaceProps } from './faces';
 export { OPERATOR_IDS, OPERATOR_TITLES, UNKNOWN_OPERATOR_TITLE, isOperatorId, operatorTitle } from './catalog';
 export type { OperatorId } from './catalog';
+export { presenceFromState } from './legacy';
 export type { OperatorState } from './legacy';

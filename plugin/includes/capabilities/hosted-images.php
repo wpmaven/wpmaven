@@ -8,9 +8,11 @@
  *
  * Only WPMaven's own hosts and its own file names are read (a 32-hex name
  * under /api/public/images/ on the API host, under /images/ on the media
- * host), through WordPress's safe download, a few per save. An image already
- * copied once is reused. One that cannot be copied keeps its hosted address,
- * which keeps working.
+ * host), through WordPress's safe download, a few per save, only on a site
+ * connected to WPMaven (before the owner connects, the plugin makes no
+ * request to WPMaven), and only on a save by WPMaven's account or an
+ * administrator. An image already copied once is reused. One that
+ * cannot be copied keeps its hosted address, which keeps working.
  */
 
 if (!defined('ABSPATH')) {
@@ -48,6 +50,9 @@ final class WebMaven_Cap_Hosted_Images {
             if (!is_array($data) || !isset($data['post_content']) || !is_string($data['post_content'])) {
                 return $data;
             }
+            if (!self::connected() || !self::saved_by_wpmaven_or_admin()) {
+                return $data;
+            }
             if (in_array((string) ($data['post_type'] ?? ''), self::SKIPPED_TYPES, true)
                 || (string) ($data['post_status'] ?? '') === 'auto-draft'
                 || (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE)) {
@@ -69,9 +74,36 @@ final class WebMaven_Cap_Hosted_Images {
             }
             $data['post_content'] = $content;
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WPMaven: hosted images were not copied on save: ' . $e->getMessage());
+            WebMaven_Log::write('hosted images were not copied on save: ' . $e->getMessage());
         }
         return $data;
+    }
+
+    /**
+     * Whether the save is WPMaven's (a call from the service, as WPMaven's
+     * account) or an administrator's: an image is copied only for them,
+     * never on another user's save.
+     */
+    private static function saved_by_wpmaven_or_admin(): bool {
+        if (class_exists('WebMaven_Admin_Guard') && WebMaven_Admin_Guard::is_active()) {
+            return true;
+        }
+        $user = function_exists('wp_get_current_user') ? wp_get_current_user() : null;
+        if (!$user || empty($user->ID)) {
+            return false;
+        }
+        if (class_exists('WebMaven_Service_Account') && (int) $user->ID === WebMaven_Service_Account::id()) {
+            return true;
+        }
+        return in_array('administrator', (array) $user->roles, true) || (function_exists('is_super_admin') && is_super_admin((int) $user->ID));
+    }
+
+    /** Whether the site is connected to WPMaven (it holds its instance id). */
+    private static function connected(): bool {
+        $instance_id = class_exists('WebMaven_Alert_Detector')
+            ? WebMaven_Alert_Detector::instance_id()
+            : (string) get_option('webmaven_wp_instance_id', '');
+        return $instance_id !== '';
     }
 
     /** The WPMaven-hosted image addresses in a text: url => file name. */
@@ -110,19 +142,13 @@ final class WebMaven_Cap_Hosted_Images {
         return false;
     }
 
-    /** WPMaven's hosts and the path each serves hosted images under. */
-    private static function hosts(): array {
+    /** WPMaven's hosts and the path each serves hosted images under: [{host, port, path}]. */
+    public static function hosts(): array {
         $hosts = [['host' => self::MEDIA_HOST, 'port' => null, 'path' => '/images']];
         $api = defined('WEBMAVEN_WP_API_BASE_URL') ? (string) WEBMAVEN_WP_API_BASE_URL : '';
         $api_host = strtolower((string) wp_parse_url($api, PHP_URL_HOST));
         if ($api_host !== '') {
             $hosts[] = ['host' => $api_host, 'port' => wp_parse_url($api, PHP_URL_PORT), 'path' => '/api/public/images'];
-        }
-        $extra = apply_filters('webmaven_hosted_image_hosts', []);
-        foreach (is_array($extra) ? $extra : [] as $h) {
-            if (is_array($h) && !empty($h['host']) && isset($h['path'])) {
-                $hosts[] = ['host' => strtolower((string) $h['host']), 'port' => $h['port'] ?? null, 'path' => rtrim((string) $h['path'], '/')];
-            }
         }
         return $hosts;
     }

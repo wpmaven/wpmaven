@@ -32,8 +32,8 @@
  * asks for that object.
  *
  * Forwarding (WebMaven_Store_Forward): a fixed API path under the site's
- * instance, the site's token, and X-WPMaven-WP-User "<id>;<login>;<role>"
- * (recorded by the API, never trusted). The generic /proxy prefix list is not
+ * instance, the site's token, and X-WPMaven-WP-User "<id>;<role>" (recorded
+ * by the API, never trusted; never the user's login). The generic /proxy prefix list is not
  * widened: these routes are the allowlist for their paths.
  */
 
@@ -204,14 +204,13 @@ final class WebMaven_Store_Forward {
         return new WP_Error('wpmaven_unreachable', self::unreachable_text(), ['status' => 503]);
     }
 
-    /** "<id>;<login>;<role>": the signed-in WordPress user (login without ";", the first role). */
+    /** "<id>;<role>": the signed-in WordPress user's id and first role, never their login. */
     public static function wp_user_header(): string {
         $user = function_exists('wp_get_current_user') ? wp_get_current_user() : null;
         $id = is_object($user) ? (int) ($user->ID ?? 0) : 0;
-        $login = is_object($user) ? str_replace(';', '', (string) ($user->user_login ?? '')) : '';
         $roles = is_object($user) ? array_values((array) ($user->roles ?? [])) : [];
-        $role = $roles ? (string) $roles[0] : '';
-        return (string) preg_replace('/[\x00-\x1F\x7F]/', '', $id . ';' . $login . ';' . $role);
+        $role = $roles ? str_replace(';', '', (string) $roles[0]) : '';
+        return (string) preg_replace('/[\x00-\x1F\x7F]/', '', $id . ';' . $role);
     }
 
     private static function instance_id(): string {
@@ -488,7 +487,7 @@ final class WebMaven_Store_Routes {
         if (!preg_match('/^([a-z_]+)(?::(.{1,200}))?$/', $ref, $m)) {
             return new WP_Error('wpmaven_invalid_ref', 'Name the product, post or file: product:31, post:12 or media:73.', ['status' => 400]);
         }
-        $id = isset($m[2]) && ctype_digit($m[2]) ? (int) $m[2] : 0;
+        $id = isset($m[2]) && preg_match('/^[0-9]+$/D', (string) $m[2]) === 1 ? (int) $m[2] : 0;
         switch ($m[1]) {
             case 'product':
                 return WebMaven_Store_Caps::store_tier() && $id > 0 && current_user_can('edit_product', $id) ? null : self::forbidden();
@@ -526,20 +525,22 @@ final class WebMaven_Store_Routes {
         return new WP_REST_Response($context + [
             'caps' => $caps,
             'writes' => self::writes($instance),
-            'instanceId' => $instance,
+            // The site's id at WPMaven, as /status gives it: for a user with
+            // a section here only, never an Author or a Contributor.
+            'instanceId' => $has_section ? $instance : null,
             'adminUrl' => admin_url(),
         ], 200);
     }
 
-    /** Whether changes can reach the account: linked, and allowed by the account's site state. */
+    /**
+     * Whether changes can reach the account: on every connected site, with no
+     * switch of the account's (a change WPMaven's service cannot make for the
+     * site's plan answers that in its own words).
+     */
     private static function writes(?string $instance): array {
         $linked = $instance !== null && (string) get_option('webmaven_wp_access_token', '') !== '';
         if (!$linked) {
             return ['available' => false, 'reason' => 'not_connected'];
-        }
-        $record = class_exists('WebMaven_Site_State') ? WebMaven_Site_State::current() : null;
-        if ($record !== null && empty($record['state']['features']['store'])) {
-            return ['available' => false, 'reason' => 'not_allowed'];
         }
         return ['available' => true, 'reason' => null];
     }

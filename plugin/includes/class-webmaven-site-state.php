@@ -100,15 +100,6 @@ final class WebMaven_Site_State {
     const TEXT_MAX = 200;
     const PROBLEMS_MAX = 10;
 
-    /** WPMaven Agent's main file, as WordPress names an active plugin. */
-    const AGENT_PLUGIN = 'wpmaven-agent/wpmaven-agent.php';
-    /** Set when WPMaven Agent was just activated: its notice follows the account closely for a while. */
-    const AGENT_ACTIVATED = 'webmaven_wp_agent_activated';
-    const AGENT_ACTIVATED_SECONDS = 900;
-    /** One fresh read of the account at most every few seconds for Agent's notice. */
-    const AGENT_STATUS_SLOT = 'webmaven_wp_agent_status_slot';
-    const AGENT_STATUS_SECONDS = 5;
-
     /** current() for this request: the record and the key it was worked out from. */
     private static $memo = null;
     private static $memo_key = null;
@@ -124,131 +115,6 @@ final class WebMaven_Site_State {
         add_action('wp_login', [__CLASS__, 'on_login'], 10, 2);
         // The option the account replaces goes, once (updates run no activation hook).
         add_action('init', [__CLASS__, 'retire_legacy_flag'], 20);
-        // WPMaven Agent activated: the account is told once WordPress saved
-        // the active plugins (activated_plugin), so the site it asks back
-        // already runs Agent.
-        add_action('activated_plugin', [__CLASS__, 'on_plugin_activated'], 10, 1);
-    }
-
-    // ── WPMaven Agent ──────────────────────────────────────────────────────
-
-    /**
-     * WPMaven Agent was activated on this connected site: the account is told
-     * (POST /sites/me/edition). It asks the site which edition runs, never
-     * taking this call's word, and publishes the business the owner said to
-     * publish here once Agent is active (their go-ahead, an hour).
-     */
-    public static function on_plugin_activated($plugin) {
-        if ($plugin !== self::AGENT_PLUGIN || self::instance_id() === '') {
-            return;
-        }
-        set_transient(self::AGENT_ACTIVATED, time(), self::AGENT_ACTIVATED_SECONDS);
-        delete_transient(self::FRESH);
-        self::edition_changed();
-    }
-
-    /** POST /sites/me/edition. Answers make_request's result. */
-    public static function edition_changed() {
-        if (!class_exists('WebMaven_WP_API_Client')) {
-            return ['success' => false, 'status_code' => 0, 'error' => 'No API client'];
-        }
-        $client = new WebMaven_WP_API_Client();
-        if (!$client->is_configured()) {
-            return ['success' => false, 'status_code' => 0, 'error' => 'Not connected'];
-        }
-        $response = $client->make_request('/sites/me/edition', 'POST', null, null, self::READ_TIMEOUT, 0);
-        if (empty($response['success'])) {
-            WebMaven_Log::write('WebMaven WordPress: WPMaven Agent\'s activation was not told to WPMaven (HTTP ' . (int) ($response['status_code'] ?? 0) . ')');
-        }
-        return $response;
-    }
-
-    /** POST /sites/me/publish-waiting: WPMaven Agent's "Put <business> on my site". Answers make_request's result. */
-    public static function publish_waiting() {
-        if (!class_exists('WebMaven_WP_API_Client')) {
-            return ['success' => false, 'status_code' => 0, 'error' => 'No API client'];
-        }
-        $client = new WebMaven_WP_API_Client();
-        // An owner's click may refresh an expired token (retry count 0).
-        return $client->make_request('/sites/me/publish-waiting', 'POST', null, null, self::READ_TIMEOUT, 0);
-    }
-
-    /**
-     * What WPMaven Agent's notice says, from the account's word (pure on the
-     * stored state):
-     *   checking    Agent was just activated and the account has not said yet
-     *   publishing  the owner's business is going onto this site now
-     *   live        it is live here
-     *   waiting     a saved business can go on this site ("Put <name> on my site")
-     *   stopped     the last publish onto this site stopped short
-     *   active      nothing waits
-     *
-     * @param array|null $state a stored state (self::current()['state'])
-     * @param bool $just_activated Agent was activated in the last minutes
-     */
-    public static function agent_notice_of($state, $just_activated = false) {
-        $state = is_array($state) ? $state : null;
-        $draft = $state['draft'] ?? null;
-        $last = $state['lastPublish'] ?? null;
-        $business = $state['business'] ?? null;
-        $name = is_array($draft) ? (string) $draft['name'] : (is_array($business) ? (string) ($business['name'] ?? '') : '');
-        $status = 'active';
-        if (is_array($draft) && !empty($draft['publishingHere'])) {
-            $status = 'publishing';
-        } elseif (!empty($state['onboardingCompleted']) && is_array($last) && ($last['state'] ?? '') === 'complete') {
-            $status = 'live';
-        } elseif (is_array($draft)) {
-            $status = is_array($last) && in_array($last['state'] ?? '', ['blocked', 'failed', 'partial'], true) && !$just_activated ? 'stopped' : 'waiting';
-        } elseif ($just_activated && !$state) {
-            $status = 'checking';
-        }
-        return [
-            'status' => $status,
-            'name' => $name !== '' ? $name : null,
-            'dashboard' => is_array($state) ? ($state['links']['publish'] ?? $state['links']['business'] ?? null) : null,
-        ];
-    }
-
-    /** The notice's state now, read fresh from the account at most every few seconds. */
-    public static function agent_notice($fresh = false) {
-        if ($fresh && !get_transient(self::AGENT_STATUS_SLOT)) {
-            set_transient(self::AGENT_STATUS_SLOT, 1, self::AGENT_STATUS_SECONDS);
-            self::refresh('agent', 6);
-        }
-        $record = self::current();
-        $just = (bool) get_transient(self::AGENT_ACTIVATED);
-        $notice = self::agent_notice_of($record['state'] ?? null, $just);
-        // Just activated: the account may still be starting the publish.
-        if ($just && $notice['status'] === 'waiting' && (time() - (int) get_transient(self::AGENT_ACTIVATED)) < 20) {
-            $notice['status'] = 'checking';
-        }
-        return $notice;
-    }
-
-    /** GET webmaven_wp/v1/agent/status: what WPMaven Agent's notice says now. */
-    public static function agent_status_route() {
-        return new \WP_REST_Response(['success' => true, 'agent' => self::agent_notice(true)]);
-    }
-
-    /** POST webmaven_wp/v1/agent/publish: "Put <business> on my site". */
-    public static function agent_publish_route() {
-        $api_client = new WebMaven_WP_API_Client();
-        if (!$api_client->is_configured()) {
-            return webmaven_wp_not_connected_response();
-        }
-        $response = self::publish_waiting();
-        if (empty($response['success'])) {
-            $status = (int) ($response['status_code'] ?? 0);
-            return new \WP_REST_Response([
-                'success' => false,
-                'code' => is_string($response['code'] ?? null) ? $response['code'] : 'wpmaven_publish_not_started',
-                'error' => is_string($response['error'] ?? null) && $response['error'] !== ''
-                    ? $response['error']
-                    : 'WPMaven did not answer, so nothing started. Try again in a minute.',
-            ], $status >= 400 && $status < 500 ? $status : 502);
-        }
-        delete_transient(self::AGENT_STATUS_SLOT);
-        return new \WP_REST_Response(['success' => true, 'agent' => self::agent_notice(true)]);
     }
 
     // ── Binding ────────────────────────────────────────────────────────────
@@ -323,7 +189,7 @@ final class WebMaven_Site_State {
      * make_request's result (success, data, status_code, error), which the
      * connection check maps to its verdict.
      *
-     * @param string $reason  'status', 'push', 'login' or 'refresh' (logs only)
+     * @param string $reason  'status', 'push', 'login' or 'refresh' (unused, kept for callers)
      * @param int    $timeout seconds
      * @param WebMaven_WP_API_Client|null $client the caller's client (the connection check reuses its own)
      */
@@ -339,20 +205,19 @@ final class WebMaven_Site_State {
         if (empty($response['success'])) {
             // Not again for a minute: the stored answer stands meanwhile.
             self::set_transient_unless_guarded(self::FRESH, 1, self::RETRY_SECONDS);
-            WebMaven_Log::write('WebMaven WordPress: site state read failed (' . preg_replace('/[^a-z_]/', '', (string) $reason) . ', HTTP ' . (int) ($response['status_code'] ?? 0) . ')');
+            // A refusal of the site's own connection is the owner's to act on
+            // (once an hour); an outage is the service's line in the API
+            // client, and anything else answers the screen that asked.
+            $code = (int) ($response['status_code'] ?? 0);
+            if ($code === 401 || $code === 403) {
+                WebMaven_Log::throttled('refused', 3600, 'WPMaven refused this site\'s connection (HTTP ' . $code . '). Reconnect from the WPMaven screen.');
+            }
         }
         return $response;
     }
 
-    /**
-     * Keep an answer when it is a site state for this site. Never inside a
-     * call WPMaven guards with a before/after check (the next ordinary
-     * request reads again).
-     */
+    /** Keep an answer when it is a site state for this site. */
     public static function store($data) {
-        if (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call()) {
-            return false;
-        }
         $state = self::clean_state($data);
         $instance_id = self::instance_id();
         if ($state === null || $instance_id === '' || $state['instance']['id'] !== $instance_id) {
@@ -435,17 +300,6 @@ final class WebMaven_Site_State {
             'methods' => 'POST',
             'permission_callback' => $permission,
             'callback' => [__CLASS__, 'skip_route'],
-        ]);
-        // WPMaven Agent's notice: what it says now, and "Put <business> on my site".
-        register_rest_route('webmaven_wp/v1', '/agent/status', [
-            'methods' => 'GET',
-            'permission_callback' => $permission,
-            'callback' => [__CLASS__, 'agent_status_route'],
-        ]);
-        register_rest_route('webmaven_wp/v1', '/agent/publish', [
-            'methods' => 'POST',
-            'permission_callback' => $permission,
-            'callback' => [__CLASS__, 'agent_publish_route'],
         ]);
         // The owner's names for the required step (GET and PUT /sites/me/owner).
         register_rest_route('webmaven_wp/v1', '/owner', [
@@ -596,24 +450,15 @@ final class WebMaven_Site_State {
         if (get_option(self::LEGACY_FLAG, null) === null) {
             return false;
         }
-        if (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call()) {
-            return false;
-        }
         delete_option(self::LEGACY_FLAG);
         return true;
     }
 
     private static function set_transient_unless_guarded($key, $value, $ttl) {
-        if (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call()) {
-            return;
-        }
         set_transient($key, $value, $ttl);
     }
 
     private static function delete_transient_unless_guarded($key) {
-        if (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call()) {
-            return;
-        }
         delete_transient($key);
     }
 
@@ -663,6 +508,12 @@ final class WebMaven_Site_State {
         return $links['create'] !== null || $links['publish'] !== null;
     }
 
+    /** Whether the account says WPMaven Agent works on this site; false when unknown. */
+    public static function agent_active() {
+        $record = self::current();
+        return $record !== null && !empty($record['state']['agentActive']);
+    }
+
     /** Whether the account lets this site show a surface; false when unknown. */
     public static function feature($name) {
         if (!in_array($name, self::FEATURES, true)) {
@@ -704,6 +555,7 @@ final class WebMaven_Site_State {
             'plan' => null,
             'payments' => ['wpmaven' => 'none', 'needsAction' => false, 'available' => false],
             'whatsappLinked' => false,
+            'agentActive' => false,
             'dashboardUrl' => self::default_dashboard_origin(),
             'links' => ['business' => null, 'create' => null, 'publish' => null, 'installAgent' => null, 'getPaid' => null],
             'next' => null,
@@ -769,6 +621,9 @@ final class WebMaven_Site_State {
                 'available' => ($data['payments']['available'] ?? false) === true,
             ],
             'whatsappLinked' => ($data['whatsappLinked'] ?? false) === true,
+            // WPMaven Agent works on this site, as the account knows it from
+            // Agent's own registration (never from this plugin).
+            'agentActive' => ($data['agentActive'] ?? false) === true,
             'dashboardUrl' => $dashboard ?? self::default_dashboard_origin(),
             'links' => [
                 'business' => self::clean_link($links['business'] ?? null, $dashboard),

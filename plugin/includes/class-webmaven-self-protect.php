@@ -23,8 +23,15 @@ class WebMaven_Self_Protect {
     const DEFAULT_BASENAME = 'webmaven-wordpress/webmaven-wordpress.php';
 
     /**
+     * WPMaven from WordPress.org's main file in the directory's folder
+     * (wpmaven-ai) and in the folder development installs used (wpmaven):
+     * WPMaven's own in every edition, whichever one runs.
+     */
+    const DIRECTORY_BASENAMES = ['wpmaven-ai/wpmaven.php', 'wpmaven/wpmaven.php'];
+
+    /**
      * Options that decide which plugins run or uninstall. Another plugin may
-     * add to the set (webmaven_plugin_state_options).
+     * add to the set (webmaven_plugin_state_options), never take one out.
      */
     const PLUGIN_STATE_OPTIONS = [
         'active_plugins',
@@ -36,7 +43,8 @@ class WebMaven_Self_Protect {
     /** The plugin-state set: PLUGIN_STATE_OPTIONS and what another plugin adds. */
     public static function plugin_state_options(): array {
         $names = function_exists('apply_filters') ? apply_filters('webmaven_plugin_state_options', self::PLUGIN_STATE_OPTIONS) : self::PLUGIN_STATE_OPTIONS;
-        return is_array($names) ? array_values(array_filter($names, 'is_string')) : self::PLUGIN_STATE_OPTIONS;
+        $more = is_array($names) ? array_filter($names, 'is_string') : [];
+        return array_values(array_unique(array_merge(self::PLUGIN_STATE_OPTIONS, $more)));
     }
 
     /**
@@ -153,26 +161,17 @@ class WebMaven_Self_Protect {
         '_transient_webmaven_wp_agent_status_slot', '_transient_timeout_webmaven_wp_agent_status_slot',
         // The form messages' table version (WebMaven_Leads): a visitor's
         // first message or an owner's page view creates the tables and
-        // writes it while a command may run.
+        // writes it while a command may run; and the day's pause after the
+        // tables could not be created.
         'webmaven_leads_db_version',
-        // When the last guarded call started (GUARDED_CALL_OPTION): every
-        // guarded call writes it before its own check reads.
-        'webmaven_guarded_call_at',
+        '_transient_webmaven_leads_install_failed', '_transient_timeout_webmaven_leads_install_failed',
+        // The log's pauses for a line that repeats while a service is down
+        // (WebMaven_Log::THROTTLED): any request may write one.
+        '_transient_webmaven_log_unreachable', '_transient_timeout_webmaven_log_unreachable',
+        '_transient_webmaven_log_refused', '_transient_timeout_webmaven_log_refused',
+        '_transient_webmaven_log_contacts', '_transient_timeout_webmaven_log_contacts',
+        '_transient_webmaven_log_consent', '_transient_timeout_webmaven_log_consent',
     ];
-
-    /**
-     * The row a guarded call writes as it starts (snapshot()): the time, so
-     * WPMaven's own bookkeeping in another request (the alert detector's
-     * WP-Cron run, which the hosting's scheduler or a page view starts at any
-     * moment) waits instead of writing a row the call's before/after check
-     * would read as the call's change (Nov 6, 2026: the category names step
-     * after a publish failed with "the command changed the WPMaven plugin or
-     * its connection (webmaven_known_theme, webmaven_known_plugins, ...)").
-     */
-    const GUARDED_CALL_OPTION = 'webmaven_guarded_call_at';
-
-    /** How long after a guarded call starts the bookkeeping waits: the WP-CLI door stops a command at 30 seconds, a request ends well before this. */
-    const GUARDED_CALL_WINDOW = 300;
 
     /**
      * Core options no option command writes or deletes: the site and admin addresses, registration and the default
@@ -195,17 +194,6 @@ class WebMaven_Self_Protect {
 
     /** What a command is told when it would change a core option (1.2.24). */
     const CORE_OPTION_REFUSAL = 'This is refused: it would change one of WordPress\'s core settings (the site address, the admin e-mail, sign-up and roles, the keys and salts, scheduled tasks or the media folder), which WPMaven does not change.';
-
-    /**
-     * The site's identity among the core options: its address, admin e-mail,
-     * sign-up rule, default role and media folder. A before/after check of a
-     * call that changes options outside the option commands puts these back,
-     * and the call fails. The rest of CORE_PROTECTED_OPTIONS changes in
-     * ordinary use: cron (any scheduling), db_version (a core update), the
-     * roles option (a plugin adding its roles), the salts (wp_salt fills in a
-     * missing one).
-     */
-    const SITE_IDENTITY_OPTIONS = ['siteurl', 'home', 'admin_email', 'users_can_register', 'default_role', 'upload_path', 'upload_url_path'];
 
     public static function basename(): string {
         if (defined('WEBMAVEN_WP_FILE') && function_exists('plugin_basename')) {
@@ -292,22 +280,6 @@ class WebMaven_Self_Protect {
         return is_scalar($name) && preg_match(self::CONTENT_OPTION_PATTERN, trim((string) $name)) === 1;
     }
 
-    /**
-     * Whether a command word carries a protected WPMaven option name: every
-     * underscored word of the text is read against the namespace, so a name
-     * hidden in a value, a flag or a concatenated argument is still seen.
-     * A bare "webmaven" (the plugin folder webmaven-wordpress) is a plugin
-     * reference, which the plugin verbs handle; the site's own content runs.
-     */
-    public static function names_protected_option(string $text): bool {
-        if (!preg_match_all('/_?[A-Za-z][A-Za-z0-9_]*/', $text, $m)) return false;
-        foreach ($m[0] as $word) {
-            if (strpos($word, '_') === false) continue;
-            if (self::in_namespace($word) && !self::is_content_option($word)) return true;
-        }
-        return false;
-    }
-
     /** Whether a plugin reference (file, folder, slug, or a list) names WPMaven. */
     public static function is_self_plugin($plugin): bool {
         if (is_array($plugin)) {
@@ -341,27 +313,16 @@ class WebMaven_Self_Protect {
 
     /**
      * WPMaven's plugin files as WordPress names them: this plugin's, and
-     * WPMaven Agent's when it is a plugin of its own (webmaven_own_plugin_files).
+     * WPMaven from WordPress.org's in either of its folders.
      */
     public static function own_basenames(): array {
         $files = [self::basename()];
-        $more = function_exists('apply_filters') ? apply_filters('webmaven_own_plugin_files', []) : [];
-        foreach ((array) $more as $file) {
+        foreach (self::DIRECTORY_BASENAMES as $file) {
             if (is_string($file) && $file !== '' && !in_array($file, $files, true)) {
                 $files[] = $file;
             }
         }
         return $files;
-    }
-
-    /**
-     * WPMaven's own tables, with the live prefix: the form messages visitors
-     * sent and their timeline (WebMaven_Leads).
-     */
-    public static function own_tables(): array {
-        global $wpdb;
-        $prefix = (is_object($wpdb) && isset($wpdb->prefix) && is_string($wpdb->prefix) && $wpdb->prefix !== '') ? $wpdb->prefix : 'wp_';
-        return [$prefix . 'wpmaven_leads', $prefix . 'wpmaven_lead_events'];
     }
 
     // ── File paths ──────────────────────────────────────────────────────────
@@ -390,31 +351,5 @@ class WebMaven_Self_Protect {
             $parent = $dir;
         }
         return '';
-    }
-
-    /**
-     * Whether a call guarded by a before/after check is running (another
-     * plugin answers webmaven_in_guarded_call). WPMaven's own bookkeeping asks
-     * this before it writes a row the check would otherwise read as a change.
-     */
-    public static function in_guarded_call(): bool {
-        return function_exists('apply_filters') && (bool) apply_filters('webmaven_in_guarded_call', false);
-    }
-
-    /**
-     * Whether a guarded call started in the last GUARDED_CALL_WINDOW seconds,
-     * in this request or another (read from the table, never a cache).
-     * WPMaven's own bookkeeping asks this before it writes a protected row.
-     */
-    public static function guarded_call_running(): bool {
-        if (self::in_guarded_call()) return true;
-        global $wpdb;
-        if (!is_object($wpdb) || !method_exists($wpdb, 'get_var') || !method_exists($wpdb, 'prepare')) return false;
-        try {
-            $at = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::GUARDED_CALL_OPTION)); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- another request writes this row while this one runs: get_option's cache would hide it
-        } catch (\Throwable $e) {
-            return false;
-        }
-        return is_numeric($at) && abs(time() - (int) $at) < self::GUARDED_CALL_WINDOW;
     }
 }

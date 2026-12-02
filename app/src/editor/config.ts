@@ -1,5 +1,5 @@
 /**
- * Editor config bridge — maps WEBMAVEN_WP_DATA to the wmeConfig shape
+ * Editor config bridge — maps WEBMAVEN_WP_DATA to the wpmavenEditorConfig shape
  * that the editor components expect.
  *
  * This is injected into the global scope so existing editor code works
@@ -25,7 +25,7 @@ export function initEditorConfig(postId: number = 0): void {
 
   const editorData = wpData.editor || {};
 
-  (window as any).wmeConfig = {
+  (window as any).wpmavenEditorConfig = {
     siteUrl: editorData.siteUrl || wpData.site?.url || window.location.origin,
     restUrl: editorData.restUrl || wpData.restUrl?.replace('webmaven_wp/v1', 'webmaven/v1') || '/wp-json/webmaven/v1',
     nonce: wpData.nonce || '',
@@ -40,7 +40,7 @@ export function initEditorConfig(postId: number = 0): void {
 }
 
 export function updateEditorPostId(postId: number): void {
-  if ((window as any).wmeConfig) {
-    (window as any).wmeConfig.postId = postId;
+  if ((window as any).wpmavenEditorConfig) {
+    (window as any).wpmavenEditorConfig.postId = postId;
   }
 }

@@ -15,6 +15,14 @@ export const CONTEXT_COPY_EN = {
   /** A check that could not start (SITE_CHECK_FAILED). */
   siteCheckFailed: 'We could not check your site just now. Try again in a minute.',
   readIdeaFailed: 'Something went wrong reading your idea. Try again.',
+  /**
+   * The human check did not confirm the visitor, after the wizard ran it a
+   * second time by itself (1468 a): beside a Try again button. It
+   * says the idea is fine, since a visitor refused three times rewrote it.
+   */
+  humanCheckFailed: 'We could not confirm you are human. Your idea is still here, and nothing is wrong with it. Press Try again to run the check again.',
+  /** The human check's script never loaded (a blocker, a slow or refusing network), tried twice: beside a Try again button. */
+  humanCheckNotLoaded: 'The check that confirms you are human did not load. Check your connection or turn off ad or tracker blockers for this page, then press Try again. Your idea is still here.',
   forecastFailed: 'Could not load the forecast. Try again.',
   rerollsLimited: 'Rerolls are limited for this session. Pick one of the current directions.',
   directionsFailed: 'Could not make the design directions. Try again.',

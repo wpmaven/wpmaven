@@ -30,12 +30,9 @@
  * Plugins with a currency of their own (1.2.15): a booking calendar, a room
  * booking, an online ordering, a donation, a course or an event plugin keeps
  * its own currency and its prices as plain numbers. This edition changes the
- * store's currency and prices and never another plugin's settings: the
- * answers carry otherPlugins: 'requires_agent'. Another plugin may read and
- * follow them (webmaven_plugin_currency_read, webmaven_plugin_currency_follow);
- * its answers then come as plugins and plugin_currency, only when one runs
- * here, so every other answer keeps its shape. A refusal writes nothing,
- * plugins included.
+ * store's currency and prices, never another plugin's settings, and reads
+ * none of them: the answers carry otherPlugins: 'requires_agent'. A refusal
+ * writes nothing.
  *
  * The money values of a store: the regular and sale prices of simple and
  * external products and of the variations of variable products (any status
@@ -72,14 +69,10 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
+
 require_once dirname(__DIR__) . '/class-webmaven-log.php';
 require_once dirname(__DIR__) . '/class-webmaven-visitor-words.php';
-
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['store_currency_read'] = ['WebMaven_Cap_Store_Currency', 'read'];
-    $handlers['store_currency_set'] = ['WebMaven_Cap_Store_Currency', 'set'];
-    return $handlers;
-});
 
 // Shoppers never pay a converted number under the old currency: checkout
 // waits while a Convert is being written (classic checkout and the block
@@ -200,17 +193,9 @@ final class WebMaven_Cap_Store_Currency {
         if ($recovered !== null) {
             $out['recovered'] = $recovered;
         }
-        // The plugins with a currency of their own, when another plugin reads
-        // them (webmaven_plugin_currency_read). Otherwise the answer says so
-        // (otherPlugins), and their settings stay as they are.
-        $plugins = apply_filters('webmaven_plugin_currency_read', null, (bool) $with_values);
-        if (is_array($plugins)) {
-            if ($plugins) {
-                $out['plugins'] = $plugins;
-            }
-        } else {
-            $out['otherPlugins'] = 'requires_agent';
-        }
+        // The plugins with a currency of their own are not read here, and
+        // their settings stay as they are: the answer says so.
+        $out['otherPlugins'] = 'requires_agent';
         if ($with_values) {
             $out['prices'] = $inv['prices'];
             $out['coupons'] = $inv['coupons'];
@@ -225,6 +210,10 @@ final class WebMaven_Cap_Store_Currency {
     public static function set($params = [], $step_id = null) {
         if (!self::woocommerce_active()) {
             return self::fail('Nothing was changed: WooCommerce is not active on this site.', 'woocommerce_inactive');
+        }
+        // The store's currency is one of its settings: WooCommerce's settings screen asks manage_woocommerce.
+        if (function_exists('current_user_can') && !current_user_can('manage_woocommerce')) {
+            return self::fail('Nothing was changed: WPMaven\'s account may not change the store\'s currency on this site (WooCommerce asks for the manage_woocommerce capability, which its role does not have).', WebMaven_Remote_Caps::NOT_ALLOWED);
         }
         $params = is_array($params) ? $params : [];
         $mode = isset($params['mode']) && is_string($params['mode']) ? $params['mode'] : '';
@@ -468,7 +457,7 @@ final class WebMaven_Cap_Store_Currency {
             self::record_last($change + ['outcome' => 'rolled_back', 'restored' => !$left, 'not_restored' => $left]);
             self::delete_journal();
             self::lock_release();
-            WebMaven_Log::write('[WebMaven Store currency] A change to ' . $to . ' stopped partway; the values written were put back'
+            WebMaven_Log::write('the store currency change to ' . $to . ' stopped partway; the values written were put back'
                 . ($left ? ', except ' . json_encode($left) : '') . '.');
         });
         $failed = null;
@@ -571,7 +560,7 @@ final class WebMaven_Cap_Store_Currency {
                     continue;
                 }
                 $id = $row[$id_key] ?? null;
-                $id = is_int($id) || (is_string($id) && ctype_digit($id)) ? (int) $id : 0;
+                $id = is_int($id) || (is_string($id) && preg_match('/^[0-9]+$/D', (string) $id) === 1) ? (int) $id : 0;
                 if ($id <= 0) {
                     $problems[] = "$n: $id_key must be a positive whole number";
                     continue;
@@ -701,7 +690,10 @@ final class WebMaven_Cap_Store_Currency {
                             $product->set_sale_price($value);
                         }
                     }
-                    $product->save();
+                    // Prices only: the product's stored text stays as it is.
+                    WebMaven_Content_Gate::save(function () use ($product) {
+                        return $product->save();
+                    });
                     break;
                 case 'coupon':
                     $coupon = new \WC_Coupon($group['id']);
@@ -711,7 +703,9 @@ final class WebMaven_Cap_Store_Currency {
                     foreach ($want as $field => $value) {
                         call_user_func([$coupon, 'set_' . $field], $value);
                     }
-                    $coupon->save();
+                    WebMaven_Content_Gate::save(function () use ($coupon) {
+                        return $coupon->save();
+                    });
                     break;
                 case 'shipping':
                     $method = WC_Shipping_Zones::get_shipping_method($group['id']);
@@ -803,6 +797,8 @@ final class WebMaven_Cap_Store_Currency {
     /** Written and read back: whether the store now sells in $to. */
     private static function write_currency($to) {
         try {
+            // The one place the store currency changes (the Store currency
+            // setting, with its conversion of every price), never the option commands.
             update_option('woocommerce_currency', $to);
         } catch (\Throwable $e) {
             return false;
@@ -848,7 +844,7 @@ final class WebMaven_Cap_Store_Currency {
             try {
                 WC_Product_Variable::sync($id);
             } catch (\Throwable $e) {
-                WebMaven_Log::write('[WebMaven Store currency] Could not sync the prices of product ' . (int) $id . ': ' . $e->getMessage());
+                WebMaven_Log::write('the store currency change could not update the prices of product ' . (int) $id . ': ' . $e->getMessage());
             }
         }
     }
@@ -1510,7 +1506,7 @@ final class WebMaven_Cap_Store_Currency {
                 }
                 self::sync_parents(array_keys($parents));
                 $outcome = ['outcome' => 'recovered', 'restored' => !$not_restored, 'not_restored' => $not_restored];
-                WebMaven_Log::write('[WebMaven Store currency] A change to ' . $change['to'] . ' died partway; the values it wrote were put back'
+                WebMaven_Log::write('the store currency change to ' . $change['to'] . ' died partway; the values it wrote were put back'
                     . ($not_restored ? ', except ' . json_encode($not_restored) : '') . '.');
             }
             self::clear_caches(array_merge(array_keys($touched), array_keys($parents)), $shipping);
@@ -1684,7 +1680,7 @@ final class WebMaven_Cap_Store_Currency {
 
     /** 0 to 4, from a whole number or its digits; else null. */
     private static function whole_decimals($v) {
-        if (is_int($v) || (is_string($v) && ctype_digit($v))) {
+        if (is_int($v) || (is_string($v) && preg_match('/^[0-9]+$/D', (string) $v) === 1)) {
             $n = (int) $v;
             return $n >= 0 && $n <= 4 ? $n : null;
         }
@@ -1767,22 +1763,14 @@ final class WebMaven_Cap_Store_Currency {
     }
 
     /**
-     * The answer of a set that went through, with how the plugins with a
-     * currency of their own followed the store currency (plugin_currency:
-     * only when one runs on the site, so every other answer keeps its
-     * shape). The store's currency is the business's now: remembered for the
-     * plugins installed later. $mode: initial, keep or convert; $consent: the
-     * owner saw the prices a plugin holds and chose Keep.
+     * The answer of a set that went through. The plugins with a currency of
+     * their own keep theirs: this edition changes no other plugin's
+     * settings, and the answer says so. $currency, $decimals, $mode
+     * (initial, keep or convert) and $consent (the owner saw the prices a
+     * plugin holds and chose Keep) describe the change.
      */
     private static function with_plugins(array $result, $currency, $decimals, $mode, $consent) {
-        // This edition changes no other plugin's currency settings: false
-        // unless another plugin takes them (webmaven_plugin_currency_follow).
-        $plugins = apply_filters('webmaven_plugin_currency_follow', false, $currency, $decimals, $mode, $consent);
-        if ($plugins === false) {
-            $result['otherPlugins'] = 'requires_agent';
-        } elseif (is_array($plugins)) {
-            $result['plugin_currency'] = $plugins;
-        }
+        $result['otherPlugins'] = 'requires_agent';
         return $result;
     }
 

@@ -22,6 +22,12 @@ class WebMaven_Admin {
      * Register WP admin menu pages.
      */
     public function register_admin_pages() {
+        // Only for those who can use the app: a user with an API tier
+        // (Administrator, Shop manager, Editor), the tier every route of the
+        // app asks (WebMaven_Actor::current_tier). Authors and below see no menu.
+        if (class_exists('WebMaven_Actor') && WebMaven_Actor::current_tier() === null) {
+            return;
+        }
         // Main Dashboard page. Its name is the brand's on a site under an
         // agency's or a partner's brand, "Site assistant" while that brand is
         // unknown, WPMaven otherwise (1.2.31). It takes no menu position, so
@@ -39,8 +45,8 @@ class WebMaven_Admin {
         // Dashboard submenu (same as parent)
         add_submenu_page(
             'webmaven-dashboard',
-            __('Dashboard', 'wpmaven'),
-            __('Dashboard', 'wpmaven'),
+            __('Dashboard', 'wpmaven-ai'),
+            __('Dashboard', 'wpmaven-ai'),
             'edit_posts',
             'webmaven-dashboard',
             [$this, 'render_dashboard_page']
@@ -53,8 +59,8 @@ class WebMaven_Admin {
         if (WebMaven_Site_State::setup_open()) {
             add_submenu_page(
                 'webmaven-dashboard',
-                __('Set up your business', 'wpmaven'),
-                __('Set up your business', 'wpmaven'),
+                __('Set up your business', 'wpmaven-ai'),
+                __('Set up your business', 'wpmaven-ai'),
                 'manage_options',
                 'webmaven-onboarding',
                 [$this, 'render_onboarding_page']
@@ -95,9 +101,9 @@ class WebMaven_Admin {
         $connect = admin_url('admin.php?page=webmaven-dashboard');
         $dismiss = wp_nonce_url(add_query_arg('webmaven_dismiss_connect', '1'), 'webmaven_dismiss_connect');
         echo '<div class="notice notice-info webmaven-notice" data-wpmaven-notice="connect"><p>'
-            . esc_html__('WPMaven is ready. Connect your site to start with your AI team.', 'wpmaven')
-            . ' <a class="button button-primary" href="' . esc_url($connect) . '">' . esc_html__('Connect', 'wpmaven') . '</a>'
-            . ' <a href="' . esc_url($dismiss) . '">' . esc_html__('Dismiss', 'wpmaven') . '</a>'
+            . esc_html__('WPMaven is ready. Connect your site to start with your AI team.', 'wpmaven-ai')
+            . ' <a class="button button-primary" href="' . esc_url($connect) . '">' . esc_html__('Connect', 'wpmaven-ai') . '</a>'
+            . ' <a href="' . esc_url($dismiss) . '">' . esc_html__('Dismiss', 'wpmaven-ai') . '</a>'
             . '</p></div>';
     }
 
@@ -110,6 +116,39 @@ class WebMaven_Admin {
         update_user_meta(get_current_user_id(), self::CONNECT_NOTICE_DISMISSED, '1');
         wp_safe_redirect(remove_query_arg(['webmaven_dismiss_connect', '_wpnonce']));
         exit;
+    }
+
+    /** The one WordPress screen the missing-account notice shows on: Users, where the account is removed. */
+    const ACCOUNT_NOTICE_SCREEN = 'users';
+
+    /**
+     * While the site is connected and WPMaven's own account is missing (the
+     * owner deleted it under Users): one notice on the Users screen, for
+     * administrators, with a link to WPMaven's screen, where it is allowed
+     * again. Nowhere else: the app says it on each of its own screens.
+     */
+    public function account_missing_notice() {
+        if (!current_user_can('manage_options') || !class_exists('WebMaven_Service_Account') || !WebMaven_Brand::is_connected()) {
+            return;
+        }
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+        if (!is_object($screen) || (string) $screen->id !== self::ACCOUNT_NOTICE_SCREEN) {
+            return;
+        }
+        if (WebMaven_Service_Account::status() !== 'missing') {
+            return;
+        }
+        $brand = WebMaven_Brand::name_or('');
+        $text = $brand !== ''
+            /* translators: %s: the service's name, such as WPMaven. */
+            ? sprintf(__("You removed %s's account, so your team can't change anything on this site.", 'wpmaven-ai'), $brand)
+            : __("You removed your team's account, so your team can't change anything on this site.", 'wpmaven-ai');
+        /* translators: %s: the name of the plugin's screen in the menu, such as WPMaven. */
+        $open = sprintf(__('Open %s', 'wpmaven-ai'), WebMaven_Brand::name());
+        echo '<div class="notice notice-warning" data-wpmaven-notice="account"><p>'
+            . esc_html($text)
+            . ' <a href="' . esc_url(admin_url('admin.php?page=webmaven-dashboard')) . '">' . esc_html($open) . '</a>'
+            . '</p></div>';
     }
 
     /**
@@ -129,7 +168,7 @@ class WebMaven_Admin {
         $move['noticeShown'] = true;
         update_option('webmaven_edition_move', $move, false);
         echo '<div class="notice notice-success is-dismissible" data-wpmaven-notice="moved"><p>'
-            . esc_html__('WPMaven now comes as two plugins: WPMaven, from WordPress.org, and WPMaven Agent. They replace WPMaven WordPress. Your connection, settings and content did not change.', 'wpmaven')
+            . esc_html__('WPMaven now comes as two plugins: WPMaven, from WordPress.org, and WPMaven Agent. They replace WPMaven WordPress. Your connection, settings and content did not change.', 'wpmaven-ai')
             . '</p></div>';
     }
 
@@ -179,7 +218,7 @@ class WebMaven_Admin {
                     echo '<div class="notice notice-warning"><p>';
                     echo esc_html(WebMaven_Brand::name()) . ': ' . sprintf(
                         /* translators: %s: the name of the app's script file */
-                        esc_html__('The %s file is missing from the plugin.', 'wpmaven'),
+                        esc_html__('The %s file is missing from the plugin.', 'wpmaven-ai'),
                         '<code>' . esc_html($script_file) . '</code>'
                     );
                     echo '</p></div>';
@@ -257,6 +296,10 @@ class WebMaven_Admin {
             $account_last_name = $account_user['last_name'] ?? '';
         }
 
+        // The site's id at WPMaven, as /status gives it: only for a user with
+        // a tier in the API (never an Author or a Contributor).
+        $instance_for_user = WebMaven_Actor::current_tier() !== null ? (string) get_option('webmaven_wp_instance_id', '') : '';
+
         wp_localize_script($script_handle, 'WEBMAVEN_WP_DATA', [
             'restUrl' => esc_url_raw(get_rest_url(null, 'webmaven_wp/v1')),
             // WordPress's own REST base (plain permalinks use ?rest_route=).
@@ -302,8 +345,10 @@ class WebMaven_Admin {
                 // 'owner', 'store', 'content' or null. The app shows only the
                 // screens of this tier; the API enforces it from the claim.
                 'tier' => WebMaven_Actor::current_tier(),
-                // The sign-in marker of this account (WebMaven_Actor), or null.
-                'wpm' => WebMaven_Actor::wpm_marker($current_user->ID),
+                // The login WPMaven's service takes this user for ('owner':
+                // the owner's own, 'staff': WPMaven support's), as it last
+                // said (WebMaven_Actor::login_of), or null.
+                'wpm' => WebMaven_Actor::login_of($current_user->ID),
             ],
             // The guided tours (1.7.0): when this user last came in through a
             // dashboard sign-in link, so the app opens the WordPress tour
@@ -339,7 +384,7 @@ class WebMaven_Admin {
             ],
             // WP locale (e.g. "fr_FR"): drives the business plan's currency.
             'locale' => get_locale(),
-            'instanceId' => get_option('webmaven_wp_instance_id', ''),
+            'instanceId' => $instance_for_user,
             'pluginUrl' => WEBMAVEN_WP_URL,
             'page' => $is_dashboard ? 'dashboard' : 'onboarding',
             // What the account says about this site's business (GET /sites/me):
@@ -350,14 +395,15 @@ class WebMaven_Admin {
             // site already holds the owner's own content: the setup card also
             // offers to start from this site (read here, sent nowhere).
             'setupFromSite' => $is_admin && $state['setupNeeded'] && ($state['next'] ?? null) === 'publish'
-                && WebMaven_Edition::has_agent()
+                && (WebMaven_Edition::is_full() || !empty($state['agentActive']))
                 && WebMaven_Site_State::setup_open() && class_exists('WebMaven_Site_Profile')
                 && WebMaven_Site_Profile::profile()['kind'] !== 'empty'
                 ? admin_url('admin.php?page=webmaven-onboarding') : null,
-            // WPMaven Agent is active on this site (or this is the single
-            // plugin): without it, a waiting business goes on through the
-            // dashboard's WPMaven Agent step (links.installAgent).
-            'hasAgent' => WebMaven_Edition::has_agent(),
+            // WPMaven Agent works on this site, as the account says
+            // (siteState.agentActive), or this is the single plugin: without
+            // it, a waiting business goes on through the dashboard's WPMaven
+            // Agent step (links.installAgent).
+            'hasAgent' => WebMaven_Edition::is_full() || !empty($state['agentActive']),
             // For older readers: true unless the account says setup is needed.
             'onboardingCompleted' => $state['onboarding'] !== 'needed',
             // WordPress's own screens, for this user's role ("Advanced").
@@ -372,7 +418,7 @@ class WebMaven_Admin {
             ],
             'auth' => [
                 'isAuthenticated' => !empty(get_option('webmaven_wp_access_token', '')),
-                'instanceId' => get_option('webmaven_wp_instance_id', ''),
+                'instanceId' => $instance_for_user,
             ],
             'editor' => [
                 'restUrl' => esc_url_raw(get_rest_url(null, 'webmaven/v1')),
@@ -459,7 +505,7 @@ class WebMaven_Admin {
      */
     public function render_dashboard_page() {
         if (!$this->plugin->current_user_can_use()) {
-            wp_die(esc_html__('You do not have sufficient permissions to access this page.', 'wpmaven'));
+            wp_die(esc_html__('You do not have sufficient permissions to access this page.', 'wpmaven-ai'));
         }
 
         $this->print_app_root('webmaven-dashboard-root');
@@ -469,15 +515,17 @@ class WebMaven_Admin {
      * The line under the loader while the app loads, in the brand's words
      * (1.2.31). The app's loading screen says the same line by the same rule
      * (frontend/src/components/AppLoading.tsx, loadingText()), so the swap
-     * from this first paint to the app cannot be read.
+     * from this first paint to the app cannot be read in English; in another
+     * language this line is translated.
      */
     public static function loading_text() {
         if (WebMaven_Brand::is_wpmaven()) {
-            return 'Loading WPMaven...';
+            return __('Loading WPMaven...', 'wpmaven-ai');
         }
         return WebMaven_Brand::mode() === WebMaven_Brand::MODE_BRAND
-            ? sprintf('Loading %s...', WebMaven_Brand::name())
-            : 'Loading...';
+            /* translators: %s: a partner's brand name */
+            ? sprintf(__('Loading %s...', 'wpmaven-ai'), WebMaven_Brand::name())
+            : __('Loading...', 'wpmaven-ai');
     }
 
     /**
@@ -485,7 +533,7 @@ class WebMaven_Admin {
      */
     public function render_onboarding_page() {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('You do not have sufficient permissions to access this page.', 'wpmaven'));
+            wp_die(esc_html__('You do not have sufficient permissions to access this page.', 'wpmaven-ai'));
         }
 
         // The same app as the dashboard page (WEBMAVEN_WP_DATA.page is
@@ -605,34 +653,34 @@ class WebMaven_Admin {
         };
         $woo = class_exists('WooCommerce');
         if (current_user_can('read')) {
-            $add('wp-admin', __('WordPress admin', 'wpmaven'), 'index.php');
+            $add('wp-admin', __('WordPress admin', 'wpmaven-ai'), 'index.php');
         }
         if ($woo && current_user_can('edit_products')) {
-            $add('products', __('Products', 'wpmaven'), 'edit.php?post_type=product');
+            $add('products', __('Products', 'wpmaven-ai'), 'edit.php?post_type=product');
         }
         if ($woo && current_user_can('edit_shop_orders')) {
             $hpos = class_exists('Automattic\\WooCommerce\\Utilities\\OrderUtil')
                 && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
-            $add('orders', __('Orders', 'wpmaven'), $hpos ? 'admin.php?page=wc-orders' : 'edit.php?post_type=shop_order');
+            $add('orders', __('Orders', 'wpmaven-ai'), $hpos ? 'admin.php?page=wc-orders' : 'edit.php?post_type=shop_order');
         }
         // WordPress's screens, under the names its menu gives them.
         if (current_user_can('edit_posts')) {
-            $add('posts', __('Posts', 'wpmaven'), 'edit.php');
+            $add('posts', __('Posts', 'wpmaven-ai'), 'edit.php');
         }
         if (current_user_can('edit_pages')) {
-            $add('pages', __('Pages', 'wpmaven'), 'edit.php?post_type=page');
+            $add('pages', __('Pages', 'wpmaven-ai'), 'edit.php?post_type=page');
         }
         if (current_user_can('upload_files')) {
-            $add('media', __('Media', 'wpmaven'), 'upload.php');
+            $add('media', __('Media', 'wpmaven-ai'), 'upload.php');
         }
         if (current_user_can('switch_themes')) {
-            $add('appearance', __('Appearance', 'wpmaven'), 'themes.php');
+            $add('appearance', __('Appearance', 'wpmaven-ai'), 'themes.php');
         }
         if (current_user_can('activate_plugins')) {
-            $add('plugins', __('Plugins', 'wpmaven'), 'plugins.php');
+            $add('plugins', __('Plugins', 'wpmaven-ai'), 'plugins.php');
         }
         if (current_user_can('manage_options')) {
-            $add('settings', __('Settings', 'wpmaven'), 'options-general.php');
+            $add('settings', __('Settings', 'wpmaven-ai'), 'options-general.php');
         }
         return $links;
     }
@@ -681,7 +729,7 @@ class WebMaven_Admin {
      */
     public function plugin_action_links($links) {
         $url = admin_url('admin.php?page=webmaven-dashboard');
-        $links[] = '<a href="' . esc_url($url) . '">' . esc_html__('Dashboard', 'wpmaven') . '</a>';
+        $links[] = '<a href="' . esc_url($url) . '">' . esc_html__('Dashboard', 'wpmaven-ai') . '</a>';
         return $links;
     }
 }

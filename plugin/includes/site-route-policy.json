@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "minPlugin": "1.3.0",
   "rules": [
     {
@@ -321,7 +321,7 @@
         "content"
       ],
       "gate": "pilot",
-      "proxy": true,
+      "proxy": false,
       "spendsAi": false
     },
     {
@@ -343,19 +343,17 @@
         "owner"
       ],
       "gate": "pilot",
-      "proxy": true,
+      "proxy": false,
       "spendsAi": false
     },
     {
       "method": "POST",
       "path": "/instances/:instanceId/edits/:operationId/publish",
       "tiers": [
-        "owner",
-        "store",
-        "content"
+        "owner"
       ],
       "gate": "pilot",
-      "proxy": true,
+      "proxy": false,
       "spendsAi": false
     },
     {
@@ -365,7 +363,7 @@
         "owner"
       ],
       "gate": "pilot",
-      "proxy": true,
+      "proxy": false,
       "spendsAi": false
     },
     {
@@ -377,7 +375,7 @@
         "content"
       ],
       "gate": "pilot",
-      "proxy": true,
+      "proxy": false,
       "spendsAi": false
     },
     {
@@ -899,6 +897,16 @@
       "spendsAi": false
     },
     {
+      "method": "GET",
+      "path": "/onboarding/operate-preview/:sessionId",
+      "tiers": [
+        "owner"
+      ],
+      "gate": "onboarding",
+      "proxy": false,
+      "spendsAi": false
+    },
+    {
       "method": "POST",
       "path": "/onboarding/operate-preview/:sessionId",
       "tiers": [
@@ -1041,6 +1049,26 @@
     {
       "method": "PUT",
       "path": "/onboarding/store-currency/:sessionId",
+      "tiers": [
+        "owner"
+      ],
+      "gate": "onboarding",
+      "proxy": false,
+      "spendsAi": false
+    },
+    {
+      "method": "PUT",
+      "path": "/onboarding/style-seeds/:sessionId",
+      "tiers": [
+        "owner"
+      ],
+      "gate": "onboarding",
+      "proxy": false,
+      "spendsAi": false
+    },
+    {
+      "method": "POST",
+      "path": "/onboarding/style-tiles/:sessionId",
       "tiers": [
         "owner"
       ],

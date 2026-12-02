@@ -31,16 +31,6 @@ if (!defined('ABSPATH')) {
 
 require_once dirname(__DIR__) . '/class-webmaven-hosting.php';
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['site_health_flags'] = ['WebMaven_Cap_Diagnostics', 'site_health_flags'];
-    $handlers['page_timing'] = ['WebMaven_Cap_Diagnostics', 'page_timing'];
-    $handlers['large_images'] = ['WebMaven_Cap_Diagnostics', 'large_images'];
-    $handlers['database_stats'] = ['WebMaven_Cap_Diagnostics', 'database_stats'];
-    $handlers['updates_available'] = ['WebMaven_Cap_Diagnostics', 'updates_available'];
-    $handlers['site_profile'] = ['WebMaven_Site_Profile', 'site_profile'];
-    return $handlers;
-});
-
 class WebMaven_Cap_Diagnostics {
 
     /** WooCommerce order types stored as posts: never counted as clutter, never cleaned. */
@@ -61,14 +51,18 @@ class WebMaven_Cap_Diagnostics {
             : 'wpmaven-wordpress/webmaven-wordpress.php';
     }
 
-    /** True for the WPMaven plugin, by basename or by folder name. */
+    /**
+     * True for the WPMaven plugin, by basename or by folder name: WPMaven
+     * from WordPress.org (wpmaven-ai, or wpmaven for a development install)
+     * and the single plugin's folders.
+     */
     public static function is_own_plugin($file) {
         $file = (string) $file;
         if ($file === self::own_plugin_file()) {
             return true;
         }
         $folder = strtolower(strtok($file, '/'));
-        return in_array($folder, ['wpmaven-wordpress', 'webmaven-wordpress', 'webmaven_wordpress'], true);
+        return in_array($folder, ['wpmaven-ai', 'wpmaven', 'wpmaven-wordpress', 'webmaven-wordpress', 'webmaven_wordpress'], true);
     }
 
     private static function constant_value($name) {
@@ -179,11 +173,31 @@ class WebMaven_Cap_Diagnostics {
             ],
             'page_cache_dropin' => (bool) self::constant_value('WP_CACHE') && @file_exists(WP_CONTENT_DIR . '/advanced-cache.php'),
             // Security settings another plugin applied, when it reports them
-            // (webmaven_hardening_state); null here: this edition changes none.
-            'hardening' => function_exists('apply_filters') ? apply_filters('webmaven_hardening_state', null) : null,
+            // (webmaven_hardening_state, read-only facts in a fixed shape);
+            // null here: this edition changes none.
+            'hardening' => self::hardening_report(function_exists('apply_filters') ? apply_filters('webmaven_hardening_state', null) : null),
             'hosted' => self::is_hosted(),
             'plugin_version' => defined('WEBMAVEN_WP_VERSION') ? WEBMAVEN_WP_VERSION : null,
         ];
+    }
+
+    /**
+     * The security settings another plugin reported, in their fixed shape
+     * ({installed, ours, settings: {name: on} or null, file}), or null. Nothing else
+     * it answers reaches the report.
+     */
+    public static function hardening_report($state) {
+        if (!is_array($state)) {
+            return null;
+        }
+        $settings = [];
+        foreach (array_slice(is_array($state['settings'] ?? null) ? $state['settings'] : [], 0, 30, true) as $name => $on) {
+            if (is_string($name) && preg_match('/^[a-z0-9_]{1,40}$/', $name) === 1) {
+                $settings[$name] = (bool) $on;
+            }
+        }
+        $file = is_string($state['file'] ?? null) ? substr((string) preg_replace('#[^A-Za-z0-9_./-]#', '', $state['file']), 0, 200) : '';
+        return ['installed' => !empty($state['installed']), 'ours' => !empty($state['ours']), 'settings' => is_array($state['settings'] ?? null) ? $settings : null, 'file' => $file];
     }
 
     // ── page_timing ─────────────────────────────────────────────────────

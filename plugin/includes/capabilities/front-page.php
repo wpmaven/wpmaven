@@ -19,10 +19,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['restore_front'] = ['WebMaven_Front_Page', 'restore'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
 
 class WebMaven_Front_Page {
 
@@ -168,6 +165,7 @@ class WebMaven_Front_Page {
      */
     public static function restore($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        WebMaven_Remote_Caps::check('edit_theme_options', 'choose the site\'s home page');
         $show = ($params['show_on_front'] ?? '') === 'page' ? 'page' : 'posts';
         $front = self::live_page_id($params['page_on_front'] ?? 0);
         $posts = self::live_page_id($params['page_for_posts'] ?? 0);

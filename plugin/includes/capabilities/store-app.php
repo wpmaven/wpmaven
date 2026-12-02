@@ -15,7 +15,7 @@
  *
  * The signed commands of these screens live in their own capability files
  * (store.php, store-catalog.php, store-orders.php, media-library.php,
- * leads.php) and register through webmaven_webhook_action_handlers.
+ * leads.php), listed in WebMaven_Capabilities.
  */
 
 if (!defined('ABSPATH')) {

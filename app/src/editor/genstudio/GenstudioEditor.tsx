@@ -238,7 +238,7 @@ export default function GenstudioEditor({
 }) {
   const homeUrl = useMemo(() => {
     const w = window as any;
-    return w.wmeConfig?.siteUrl || w.WEBMAVEN_WP_DATA?.editor?.siteUrl || `${siteOrigin()}/`;
+    return w.wpmavenEditorConfig?.siteUrl || w.WEBMAVEN_WP_DATA?.editor?.siteUrl || `${siteOrigin()}/`;
   }, []);
   const [liveUrl, setLiveUrl] = useState<string>(() => selectedItem?.url || homeUrl);
   // The page in the frame as the window's changes know it: they show on their own page only.

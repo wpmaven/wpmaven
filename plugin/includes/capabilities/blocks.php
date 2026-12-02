@@ -83,24 +83,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['wm_blocks_read'] = ['WebMaven_Cap_Blocks', 'blocks_read'];
-    $handlers['wm_blocks_write'] = ['WebMaven_Cap_Blocks', 'blocks_write'];
-    $handlers['wm_part_reset'] = ['WebMaven_Cap_Blocks', 'part_reset'];
-    $handlers['wm_part_untrash'] = ['WebMaven_Cap_Blocks', 'part_untrash'];
-    $handlers['wm_styles_read'] = ['WebMaven_Cap_Blocks', 'styles_read'];
-    $handlers['wm_styles_write'] = ['WebMaven_Cap_Blocks', 'styles_write'];
-    $handlers['wm_styles_reset'] = ['WebMaven_Cap_Blocks', 'styles_reset'];
-    $handlers['wm_navigation_claim'] = ['WebMaven_Cap_Blocks', 'navigation_claim'];
-    $handlers['wm_navigation_delete'] = ['WebMaven_Cap_Blocks', 'navigation_delete'];
-    $handlers['wm_navigation_read'] = ['WebMaven_Cap_Blocks', 'navigation_read'];
-    $handlers['wm_link_targets'] = ['WebMaven_Cap_Blocks', 'link_targets'];
-    $handlers['wm_blocks_page_create'] = ['WebMaven_Cap_Blocks', 'page_create'];
-    $handlers['wm_blocks_page_delete'] = ['WebMaven_Cap_Blocks', 'page_delete'];
-    $handlers['wm_design_tokens_read'] = ['WebMaven_Cap_Blocks', 'design_tokens_read'];
-    $handlers['wm_blocks_outline'] = ['WebMaven_Cap_Blocks', 'blocks_outline'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
 
 /**
  * Block markup without a full parse-and-serialize: the top-level blocks'
@@ -310,7 +293,7 @@ final class WebMaven_Block_Tree {
         $list = $blocks;
         $found = null;
         foreach (explode('.', $path) as $step) {
-            if (!ctype_digit($step)) {
+            if (preg_match('/^[0-9]+$/D', (string) $step) !== 1) {
                 return null;
             }
             $want = (int) $step;
@@ -343,6 +326,12 @@ final class WebMaven_Cap_Blocks {
     const POST_TYPES = ['page', 'post', 'wp_block'];
     const MAX_MARKUP_BYTES = 3145728; // 3 MB, the page commands' cap
     const MAX_PROPERTIES = 300;
+    /**
+     * On a header or footer copy, a styles post or a navigation post WPMaven
+     * made itself: its undo deletes only what carries it, never the owner's
+     * own design.
+     */
+    const MADE_META = '_webmaven_made';
 
     private static function error(string $code, string $message): Exception {
         return new Exception($code . ': ' . $message);
@@ -451,7 +440,7 @@ final class WebMaven_Cap_Blocks {
         if (is_int($v)) {
             return $v > 0 ? $v : 0;
         }
-        return (is_string($v) && ctype_digit($v)) ? (int) $v : 0;
+        return (is_string($v) && preg_match('/^[0-9]+$/D', (string) $v) === 1) ? (int) $v : 0;
     }
 
     private static function sha(string $markup): string {
@@ -466,6 +455,20 @@ final class WebMaven_Cap_Blocks {
         if (!hash_equals(strtolower($expect), self::sha($current))) {
             throw self::error('DRIFT', $what . ' was changed on the site after this change was prepared.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
+    }
+
+    /**
+     * Throws NOT_ALLOWED unless WPMaven's account may change $t as
+     * WordPress's own screens ask: edit_post for a post, a page or a synced
+     * pattern, edit_theme_options for a template part or a navigation (the
+     * site editor's capability).
+     */
+    private static function check_can_write(array $t) {
+        if ($t['kind'] === 'post') {
+            WebMaven_Remote_Caps::check('edit_post', 'change ' . self::describe($t), (int) $t['post']->ID);
+            return;
+        }
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change ' . lcfirst(self::describe($t)));
     }
 
     private static function describe(array $t): string {
@@ -757,6 +760,7 @@ final class WebMaven_Cap_Blocks {
             throw self::error('VALIDATION', 'A part is written as the site holds it, not as the theme\'s file.');
         }
         $t = self::target($params);
+        self::check_can_write($t);
         $new = self::new_markup($params, $t);
 
         $created = false;
@@ -765,7 +769,11 @@ final class WebMaven_Cap_Blocks {
             $created = true;
         } else {
             $post_id = (int) $t['post']->ID;
-            $saved = wp_update_post(wp_slash(['ID' => $post_id, 'post_content' => $new]), true);
+            // The new blocks are cleaned (clean()); every other byte is what
+            // the site held, which WordPress's kses must not filter again.
+            $saved = WebMaven_Content_Gate::save(function () use ($post_id, $new) {
+                return wp_update_post(wp_slash(['ID' => $post_id, 'post_content' => $new]), true);
+            });
             if (is_wp_error($saved) || !$saved) {
                 throw self::error('WRITE_FAILED', self::describe($t) . ' could not be saved' . (is_wp_error($saved) ? ': ' . wp_strip_all_tags($saved->get_error_message()) : '.')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
@@ -787,7 +795,9 @@ final class WebMaven_Cap_Blocks {
     public static function save_part(array $t, string $markup): int {
         if ($t['customized']) {
             $id = (int) $t['post']->ID;
-            $saved = wp_update_post(wp_slash(['ID' => $id, 'post_content' => $markup]), true);
+            $saved = WebMaven_Content_Gate::save(function () use ($id, $markup) {
+                return wp_update_post(wp_slash(['ID' => $id, 'post_content' => $markup]), true);
+            });
             if (is_wp_error($saved) || !$saved) {
                 throw self::error('WRITE_FAILED', 'The ' . $t['slug'] . ' part could not be saved.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
@@ -802,39 +812,45 @@ final class WebMaven_Cap_Blocks {
      * save: a published wp_template_part of the active theme, in its area.
      */
     private static function create_part_copy(array $t, string $markup): int {
-        $id = wp_insert_post(wp_slash([
-            'post_type' => 'wp_template_part',
-            'post_status' => 'publish',
-            'post_name' => $t['slug'],
-            'post_title' => $t['title'],
-            'post_content' => $markup,
-        ]), true);
+        // The theme's own markup (its patterns inlined) with the new blocks
+        // cleaned: the theme's part is copied as it is (WebMaven_Content_Gate).
+        $id = WebMaven_Content_Gate::save(function () use ($t, $markup) {
+            return wp_insert_post(wp_slash([
+                'post_type' => 'wp_template_part',
+                'post_status' => 'publish',
+                'post_name' => $t['slug'],
+                'post_title' => sanitize_text_field((string) $t['title']),
+                'post_content' => $markup,
+            ]), true);
+        });
         if (is_wp_error($id) || (int) $id <= 0) {
             throw self::error('WRITE_FAILED', 'The ' . $t['slug'] . ' part could not be saved' . (is_wp_error($id) ? ': ' . wp_strip_all_tags($id->get_error_message()) : '.')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         // Terms set directly: tax_input is skipped for a user who cannot assign terms.
         wp_set_object_terms((int) $id, get_stylesheet(), 'wp_theme');
         wp_set_object_terms((int) $id, $t['area'] !== '' ? $t['area'] : 'uncategorized', 'wp_template_part_area');
+        update_post_meta((int) $id, self::MADE_META, 1);
         return (int) $id;
     }
 
+    /** Whether WPMaven made this design post itself (MADE_META). */
+    private static function made_by_wpmaven(int $id): bool {
+        return (int) get_post_meta($id, self::MADE_META, true) === 1;
+    }
+
+    /** The refusal for an undo that would delete the owner's own design: they change it in the Site Editor. */
+    private static function owners_design(string $refusal, string $where): Exception {
+        return self::error('CHANGED_ELSEWHERE', $refusal . ' You can change it yourself in the Site Editor, under ' . $where . '.');
+    }
+
     /**
-     * The new blocks' markup, cleaned like a designed page: the same
-     * allowlist (block attributes through WordPress's block-aware kses when
-     * it has it), styles kept apart and put back, no script.
+     * The new blocks' markup, cleaned like a designed page, by the same
+     * cleaner (sanitize_llm_content): WordPress's kses with the designed
+     * allowlist on the whole markup, block attributes included, styles kept
+     * apart and put back, no script.
      */
     public static function clean(string $markup): string {
-        $styles = [];
-        $markup = preg_replace_callback('/<style([^>]*)>(.*?)<\/style>/si', function ($m) use (&$styles) {
-            $css = preg_replace(['/<\/style/i', '/<script/i', '/expression\s*\(/i', '/url\s*\(\s*["\']?\s*javascript:/i'], ['', '', '', 'url('], $m[2]);
-            $key = '<!--WM_STYLE_' . count($styles) . '-->';
-            $styles[$key] = '<style' . $m[1] . '>' . $css . '</style>';
-            return $key;
-        }, $markup);
-        $markup = preg_replace('/<script\b[^>]*>.*?<\/script>/si', '', $markup);
-        $allowed = (new WebMaven_WordPress_Commands())->designed_allowed_html();
-        $markup = function_exists('filter_block_content') ? filter_block_content($markup, $allowed) : wp_kses($markup, $allowed);
-        return strtr($markup, $styles);
+        return (new WebMaven_WordPress_Commands())->sanitize_llm_content($markup);
     }
 
     /**
@@ -889,6 +905,7 @@ final class WebMaven_Cap_Blocks {
      */
     public static function staged_target(array $entry): array {
         $t = self::target($entry);
+        self::check_can_write($t);
         $markup = self::new_markup($entry, $t);
         $out = ['kind' => $t['kind'], 'markup' => $markup];
         if ($t['kind'] === 'part') {
@@ -924,22 +941,24 @@ final class WebMaven_Cap_Blocks {
             'styles' => is_array($data['styles'] ?? null) ? $data['styles'] : [],
         ];
         self::refuse_markup_in_styles($staged);
-        return $staged;
+        // Cleaned as the write cleans them, so the preview shows what a publish saves.
+        return self::filtered_styles(self::clean_styles_values($staged));
     }
 
     /**
      * Global styles are names and values (colours, sizes, font stacks,
-     * custom CSS) that WordPress prints inside a stylesheet. Every name and
-     * every text value is checked for markup (the test WordPress's own
-     * styles endpoint makes on custom CSS), so nothing in them can close the
-     * stylesheet. Valid styles pass unchanged.
+     * custom CSS) that WordPress prints inside a stylesheet. A name holding
+     * a "<", or a value holding anything that could start markup
+     * (WebMaven_Content_Gate::css_has_markup, the rule clean_css applies),
+     * is refused, so nothing in them can close the stylesheet. Valid styles
+     * pass unchanged; the values are then cleaned (clean_styles_values).
      */
     private static function refuse_markup_in_styles(array $data) {
         foreach ($data as $key => $value) {
             if (is_array($value)) {
                 self::refuse_markup_in_styles($value);
             }
-            if ((is_string($key) && preg_match('#</?\w+#', $key)) || (is_string($value) && preg_match('#</?\w+#', $value))) {
+            if ((is_string($key) && strpos($key, '<') !== false) || (is_string($value) && WebMaven_Content_Gate::css_has_markup($value))) {
                 throw self::error('VALIDATION', 'Markup is not allowed in the site\'s styles.');
             }
         }
@@ -949,11 +968,13 @@ final class WebMaven_Cap_Blocks {
 
     /**
      * The theme's file shows again: the part's customized copy goes. The undo
-     * of a part's first change deletes it; "Back to your theme's version"
-     * (keep) puts it in the trash, so its own undo brings the same post back.
+     * of a part's first change deletes it, only when WPMaven made that copy
+     * (MADE_META); "Back to your theme's version" (keep) puts it in the
+     * trash, so its own undo brings the same post back.
      */
     public static function part_reset($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s header or footer');
         $t = self::part_target((string) ($params['part'] ?? ''));
         if (!$t['customized']) {
             return ['reset' => true];
@@ -961,11 +982,16 @@ final class WebMaven_Cap_Blocks {
         self::check_sha($params, $t['raw'], self::describe($t));
         $id = (int) $t['post']->ID;
         if (!empty($params['keep'])) {
-            if (!wp_trash_post($id)) {
+            // To the trash: WordPress saves the part again, which keeps its content as it is.
+            if (!WebMaven_Content_Gate::save(function () use ($id) { return wp_trash_post($id); })) {
                 throw self::error('WRITE_FAILED', 'The ' . $t['slug'] . ' part could not go back to the theme\'s version.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
             clean_post_cache($id);
             return ['reset' => true, 'trashed' => $id];
+        }
+        // Deleted for good only when WPMaven made it (its first change); the owner's own copy stays.
+        if (!self::made_by_wpmaven($id)) {
+            throw self::owners_design('WPMaven did not make this ' . $t['slug'] . ', so WPMaven does not delete it.', 'Patterns'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         $deleted = wp_delete_post($id, true);
         if (!$deleted) {
@@ -977,6 +1003,7 @@ final class WebMaven_Cap_Blocks {
     /** The undo of "Back to your theme's version": the copy put in the trash is the part again. */
     public static function part_untrash($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s header or footer');
         $slug = (string) ($params['part'] ?? '');
         $t = self::part_target($slug);
         if ($t['customized']) {
@@ -989,8 +1016,11 @@ final class WebMaven_Cap_Blocks {
         }
         $keep = function () { return 'publish'; };
         add_filter('wp_untrash_post_status', $keep);
-        $back = wp_untrash_post($id);
-        remove_filter('wp_untrash_post_status', $keep);
+        try {
+            $back = WebMaven_Content_Gate::save(function () use ($id) { return wp_untrash_post($id); });
+        } finally {
+            remove_filter('wp_untrash_post_status', $keep);
+        }
         if (!$back) {
             throw self::error('WRITE_FAILED', 'The ' . $slug . ' part could not be brought back.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
@@ -998,7 +1028,9 @@ final class WebMaven_Cap_Blocks {
         $fresh = get_post($id);
         // WordPress gives a trashed post a "__trashed" slug and puts its own back on the way out; a part is found by its slug.
         if ($fresh && ($fresh->post_name !== $slug || $fresh->post_status !== 'publish')) {
-            wp_update_post(wp_slash(['ID' => $id, 'post_name' => $slug, 'post_status' => 'publish']));
+            WebMaven_Content_Gate::save(function () use ($id, $slug) {
+                return wp_update_post(wp_slash(['ID' => $id, 'post_name' => $slug, 'post_status' => 'publish']));
+            });
             clean_post_cache($id);
             $fresh = get_post($id);
         }
@@ -1079,12 +1111,19 @@ final class WebMaven_Cap_Blocks {
 
     public static function styles_write($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s styles');
         $data = $params['user_data'] ?? null;
         if (!is_array($data) || array_diff(array_keys($data), ['settings', 'styles'])
             || (!empty($data['settings']) && !is_array($data['settings'])) || (!empty($data['styles']) && !is_array($data['styles']))) {
             throw self::error('VALIDATION', 'user_data holds settings and styles.');
         }
         self::refuse_markup_in_styles($data);
+        // Every text value is CSS or a CSS value (custom CSS among them),
+        // cleaned as a <style> block is (WebMaven_Content_Gate::clean_css);
+        // then everything but the custom CSS goes through WordPress's own
+        // global styles filter (filtered_styles). The save below is made
+        // past that filter only so the cleaned custom CSS stays.
+        $data = self::filtered_styles(self::clean_styles_values($data));
         $post = self::styles_post();
         self::check_sha($params, (string) ($post['post_content'] ?? ''), 'The site\'s styles');
         $created = false;
@@ -1094,6 +1133,7 @@ final class WebMaven_Cap_Blocks {
             if (empty($post['ID'])) {
                 throw self::error('WRITE_FAILED', 'The site\'s styles could not be created.');
             }
+            update_post_meta((int) $post['ID'], self::MADE_META, 1);
             $created = true;
         }
         $json = [
@@ -1106,7 +1146,10 @@ final class WebMaven_Cap_Blocks {
         if (!empty($data['styles'])) {
             $json['styles'] = $data['styles'];
         }
-        $saved = wp_update_post(wp_slash(['ID' => (int) $post['ID'], 'post_content' => wp_json_encode($json)]), true);
+        $styles_id = (int) $post['ID'];
+        $saved = WebMaven_Content_Gate::save(function () use ($styles_id, $json) {
+            return wp_update_post(wp_slash(['ID' => $styles_id, 'post_content' => wp_json_encode($json)]), true);
+        });
         if (is_wp_error($saved) || !$saved) {
             throw self::error('WRITE_FAILED', 'The site\'s styles could not be saved.');
         }
@@ -1115,14 +1158,98 @@ final class WebMaven_Cap_Blocks {
         return ['sha256' => self::sha((string) ($fresh ? $fresh->post_content : '')), 'created' => $created, 'post_id' => (int) $post['ID']];
     }
 
+    /**
+     * Global styles as WordPress's own filter keeps them for a user without
+     * edit_css (WP_Theme_JSON::remove_insecure_properties, which the site
+     * editor's saves and wp_filter_global_styles_post go through), the custom
+     * CSS (the css of the styles, of a block's styles or of a block style
+     * variation) taken out before it and put back after it, cleaned by
+     * clean_css. That custom CSS is the only part of a styles save that does
+     * not go through WordPress's filter.
+     */
+    private static function filtered_styles(array $data): array {
+        $css = [];
+        if (isset($data['styles']) && is_array($data['styles'])) {
+            $data['styles'] = self::take_custom_css($data['styles'], ['styles'], $css);
+        }
+        if (class_exists('WP_Theme_JSON') && method_exists('WP_Theme_JSON', 'remove_insecure_properties')) {
+            $json = ['version' => WP_Theme_JSON::LATEST_SCHEMA] + $data;
+            $json = WP_Theme_JSON::remove_insecure_properties($json, 'custom');
+            $data = [
+                'settings' => is_array($json['settings'] ?? null) ? $json['settings'] : [],
+                'styles' => is_array($json['styles'] ?? null) ? $json['styles'] : [],
+            ];
+        }
+        foreach ($css as $item) {
+            list($path, $value) = $item;
+            $block = $path[1] === 'blocks' ? (string) ($path[2] ?? '') : '';
+            if ($block !== '' && class_exists('WP_Block_Type_Registry') && !WP_Block_Type_Registry::get_instance()->is_registered($block)) {
+                continue;
+            }
+            $value = WebMaven_Content_Gate::clean_css($value);
+            if ($value === '') {
+                continue;
+            }
+            $node = &$data;
+            foreach (array_slice($path, 0, -1) as $key) {
+                if (!isset($node[$key]) || !is_array($node[$key])) {
+                    $node[$key] = [];
+                }
+                $node = &$node[$key];
+            }
+            $node['css'] = $value;
+            unset($node);
+        }
+        return $data;
+    }
+
+    /**
+     * $styles without its custom CSS, each css text found (at the top, in
+     * a block, in a block style variation) added to $found as [path, css].
+     */
+    private static function take_custom_css(array $styles, array $path, array &$found): array {
+        if (isset($styles['css']) && is_string($styles['css'])) {
+            $found[] = [array_merge($path, ['css']), $styles['css']];
+        }
+        unset($styles['css']);
+        foreach (['blocks', 'variations'] as $group) {
+            if (!isset($styles[$group]) || !is_array($styles[$group])) {
+                continue;
+            }
+            foreach ($styles[$group] as $name => $node) {
+                if (is_array($node)) {
+                    $styles[$group][$name] = self::take_custom_css($node, array_merge($path, [$group, (string) $name]), $found);
+                }
+            }
+        }
+        return $styles;
+    }
+
+    /** Every text value of global styles (names untouched) through clean_css. */
+    private static function clean_styles_values(array $data): array {
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = self::clean_styles_values($value);
+            } elseif (is_string($value)) {
+                $data[$key] = WebMaven_Content_Gate::clean_css($value);
+            }
+        }
+        return $data;
+    }
+
     /** The undo of the first styles change: the user styles post goes. */
     public static function styles_reset($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s styles');
         $post = self::styles_post();
         if (empty($post['ID'])) {
             return ['reset' => true];
         }
         self::check_sha($params, (string) ($post['post_content'] ?? ''), 'The site\'s styles');
+        // Deleted for good only when WPMaven made them (its first styles change); the owner's own styles stay.
+        if (!self::made_by_wpmaven((int) $post['ID'])) {
+            throw self::owners_design('WPMaven did not make these styles, so WPMaven does not delete them.', 'Styles');
+        }
         if (!wp_delete_post((int) $post['ID'], true)) {
             throw self::error('WRITE_FAILED', 'The site\'s styles could not go back to the theme\'s.');
         }
@@ -1153,6 +1280,7 @@ final class WebMaven_Cap_Blocks {
      */
     public static function navigation_claim($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s menus');
         $slug = is_string($params['part'] ?? null) && $params['part'] !== '' ? $params['part'] : 'header';
         $index = self::nav_index($params);
         $t = self::part_target($slug);
@@ -1176,40 +1304,51 @@ final class WebMaven_Cap_Blocks {
                 throw self::error('WRITE_FAILED', 'The ' . $slug . ' menu could not be read.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
             $inner_end += strlen($close[0][0]);
-            $title = ucfirst($slug) . ' navigation' . ($index > 0 ? ' ' . ($index + 1) : '');
+            $title = sanitize_text_field(ucfirst($slug) . ' navigation' . ($index > 0 ? ' ' . ($index + 1) : ''));
             $before = null;
-            $nav_id = wp_insert_post(wp_slash([
-                'post_type' => 'wp_navigation',
-                'post_status' => 'publish',
-                'post_title' => $title,
-                'post_content' => trim($inner),
-            ]), true);
+            // The links the part held, as the theme or the owner wrote them.
+            $nav_id = WebMaven_Content_Gate::save(function () use ($title, $inner) {
+                return wp_insert_post(wp_slash([
+                    'post_type' => 'wp_navigation',
+                    'post_status' => 'publish',
+                    'post_title' => $title,
+                    'post_content' => trim($inner),
+                ]), true);
+            });
             if (is_wp_error($nav_id) || (int) $nav_id <= 0) {
                 throw self::error('WRITE_FAILED', 'The navigation could not be made.');
             }
             $nav_id = (int) $nav_id;
+            update_post_meta($nav_id, self::MADE_META, 1);
             $created_navigation = true;
         } elseif ($existing = self::fallback_navigation()) {
             $nav_id = (int) $existing->ID;
             $before = (string) $existing->post_content;
         } else {
             $before = null;
-            $nav_id = wp_insert_post(wp_slash([
-                'post_type' => 'wp_navigation',
-                'post_status' => 'publish',
-                'post_title' => 'Header navigation',
-                'post_content' => '<!-- wp:page-list /-->',
-            ]), true);
+            $nav_id = WebMaven_Content_Gate::save(function () {
+                return wp_insert_post(wp_slash([
+                    'post_type' => 'wp_navigation',
+                    'post_status' => 'publish',
+                    'post_title' => 'Header navigation',
+                    'post_content' => '<!-- wp:page-list /-->',
+                ]), true);
+            });
             if (is_wp_error($nav_id) || (int) $nav_id <= 0) {
                 throw self::error('WRITE_FAILED', 'The navigation could not be made.');
             }
             $nav_id = (int) $nav_id;
+            update_post_meta($nav_id, self::MADE_META, 1);
             $created_navigation = true;
         }
         $content = (string) get_post($nav_id)->post_content;
         $links = self::expand_page_list($content);
         if ($links !== $content) {
-            $saved = wp_update_post(wp_slash(['ID' => $nav_id, 'post_content' => $links]), true);
+            // The page list as the links it shows (labels and addresses from the
+            // site's pages, as block attributes), the rest as stored.
+            $saved = WebMaven_Content_Gate::save(function () use ($nav_id, $links) {
+                return wp_update_post(wp_slash(['ID' => $nav_id, 'post_content' => $links]), true);
+            });
             if (is_wp_error($saved) || !$saved) {
                 throw self::error('WRITE_FAILED', 'The navigation could not be saved.');
             }
@@ -1219,7 +1358,10 @@ final class WebMaven_Cap_Blocks {
         $attrs['ref'] = $nav_id;
         $markup = substr($t['markup'], 0, $nav['start']) . '<!-- wp:navigation ' . serialize_block_attributes($attrs) . ' /-->' . substr($t['markup'], $inner_end);
         if ($t['customized']) {
-            $saved = wp_update_post(wp_slash(['ID' => (int) $t['post']->ID, 'post_content' => $markup]), true);
+            $part_post_id = (int) $t['post']->ID;
+            $saved = WebMaven_Content_Gate::save(function () use ($part_post_id, $markup) {
+                return wp_update_post(wp_slash(['ID' => $part_post_id, 'post_content' => $markup]), true);
+            });
             if (is_wp_error($saved) || !$saved) {
                 throw self::error('WRITE_FAILED', 'The ' . $slug . ' part could not be saved.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
             }
@@ -1242,11 +1384,16 @@ final class WebMaven_Cap_Blocks {
         ];
     }
 
-    /** The undo of a claim that made a navigation post: it goes. */
+    /** The undo of a claim that made a navigation post: it goes, when WPMaven made it (MADE_META). */
     public static function navigation_delete($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
+        WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s menus');
         $t = self::target(['navigation_id' => $params['navigation_id'] ?? null]);
         self::check_sha($params, $t['raw'], 'The navigation');
+        // Deleted for good only when WPMaven made it (a claim); the owner's own menu stays.
+        if (!self::made_by_wpmaven((int) $t['post']->ID)) {
+            throw self::owners_design('WPMaven did not make this menu, so WPMaven does not delete it.', 'Navigation');
+        }
         if (!wp_delete_post((int) $t['post']->ID, true)) {
             throw self::error('WRITE_FAILED', 'The navigation could not be removed.');
         }
@@ -1373,7 +1520,7 @@ final class WebMaven_Cap_Blocks {
     /** The params' navigation index: 0 to 9. */
     private static function nav_index(array $params): int {
         $i = $params['index'] ?? 0;
-        if (!is_int($i) && !(is_string($i) && ctype_digit($i))) {
+        if (!is_int($i) && !(is_string($i) && preg_match('/^[0-9]+$/D', (string) $i) === 1)) {
             throw self::error('VALIDATION', 'index is a number from 0.');
         }
         $i = (int) $i;
@@ -1404,17 +1551,21 @@ final class WebMaven_Cap_Blocks {
         if (!in_array($status, ['publish', 'draft'], true)) {
             throw self::error('VALIDATION', 'status must be publish or draft.');
         }
+        WebMaven_Remote_Caps::check($status === 'publish' ? 'publish_pages' : 'edit_pages', ($status === 'publish' ? 'publish' : 'add') . ' a page');
         $slug = sanitize_title(is_string($params['slug'] ?? null) && trim($params['slug']) !== '' ? $params['slug'] : $title);
         $parent_id = is_numeric($params['parent'] ?? null) ? (int) $params['parent'] : 0;
         $parent = $parent_id > 0 ? get_post($parent_id) : null;
-        $id = wp_insert_post(wp_slash([
+        $page = [
             'post_type' => 'page',
             'post_status' => $status,
             'post_title' => $title,
             'post_name' => $slug,
             'post_content' => self::clean($markup),
             'post_parent' => $parent && $parent->post_type === 'page' && $parent->post_status !== 'trash' ? $parent_id : 0,
-        ]), true);
+        ];
+        $id = WebMaven_Content_Gate::save(function () use ($page) {
+            return wp_insert_post(wp_slash($page), true);
+        });
         if (is_wp_error($id) || (int) $id <= 0) {
             throw self::error('WRITE_FAILED', 'The page "' . $title . '" could not be created.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
@@ -1425,7 +1576,11 @@ final class WebMaven_Cap_Blocks {
         return ['post_id' => $id, 'slug' => (string) $post->post_name, 'link' => (string) get_permalink($id), 'sha256' => self::sha((string) $post->post_content)];
     }
 
-    /** The undo of wm_blocks_page_create: the page goes, unless it changed since. */
+    /**
+     * The undo of wm_blocks_page_create: the page goes to the trash, unless it
+     * changed since (a site without WordPress's trash: deleted, as it is still
+     * only what WPMaven added).
+     */
     public static function page_delete($params = [], $step_id = null) {
         $params = is_array($params) ? $params : [];
         $id = (int) ($params['post_id'] ?? 0);
@@ -1436,11 +1591,15 @@ final class WebMaven_Cap_Blocks {
         if ((int) get_post_meta($id, '_webmaven_block_page', true) !== 1) {
             throw self::error('VALIDATION', 'WPMaven did not add this page.');
         }
+        WebMaven_Remote_Caps::check('delete_post', 'remove this page', $id);
         self::check_sha($params, (string) $post->post_content, 'The page "' . wp_strip_all_tags((string) $post->post_title) . '"');
-        if (!wp_delete_post($id, true)) {
+        $trash = !defined('EMPTY_TRASH_DAYS') || (bool) EMPTY_TRASH_DAYS;
+        // To the trash WordPress saves the page again: its content stays as stored.
+        $removed = $trash ? WebMaven_Content_Gate::save(function () use ($id) { return wp_trash_post($id); }) : wp_delete_post($id, true);
+        if (!$removed) {
             throw self::error('WRITE_FAILED', 'The page could not be removed.');
         }
-        return ['deleted' => true];
+        return ['deleted' => true, 'trashed' => $trash];
     }
 
     // ── wm_link_targets ─────────────────────────────────────────────────────

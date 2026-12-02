@@ -15,8 +15,10 @@
  * Every route takes the cookie and its wp_rest nonce (WordPress drops the
  * cookie's user without it) and checks the Messages capability
  * (WebMaven_Leads::capability(): editors and above unless the
- * wpmaven_messages_capability filter says otherwise); changing the settings
- * takes manage_options. The visitor's text comes back as plain text, never
+ * wpmaven_messages_capability filter says otherwise); changing, answering
+ * and deleting a message also take moderate_comments
+ * (WebMaven_Leads::write_capability(), the wpmaven_messages_write_capability
+ * filter); changing the settings takes manage_options. The visitor's text comes back as plain text, never
  * HTML. Errors are WP_Error(code, the owner's sentence, status).
  */
 
@@ -71,7 +73,7 @@ final class WebMaven_Leads_Routes {
         register_rest_route(self::NS, self::EXPORT_ROUTE, [
             'methods' => 'GET',
             'callback' => [__CLASS__, 'export'],
-            'permission_callback' => [__CLASS__, 'can_read'],
+            'permission_callback' => [__CLASS__, 'can_export'],
         ]);
         register_rest_route(self::NS, '/leads/settings', [
             [
@@ -95,20 +97,20 @@ final class WebMaven_Leads_Routes {
             [
                 'methods' => 'POST',
                 'callback' => [__CLASS__, 'update_lead'],
-                'permission_callback' => [__CLASS__, 'can_read'],
+                'permission_callback' => [__CLASS__, 'can_write'],
                 'args' => $id,
             ],
             [
                 'methods' => 'DELETE',
                 'callback' => [__CLASS__, 'delete_lead'],
-                'permission_callback' => [__CLASS__, 'can_read'],
+                'permission_callback' => [__CLASS__, 'can_write'],
                 'args' => $id,
             ],
         ]);
         register_rest_route(self::NS, '/leads/(?P<id>\d+)/reply', [
             'methods' => 'POST',
             'callback' => [__CLASS__, 'reply_lead'],
-            'permission_callback' => [__CLASS__, 'can_read'],
+            'permission_callback' => [__CLASS__, 'can_write'],
             'args' => $id,
         ]);
     }
@@ -120,6 +122,26 @@ final class WebMaven_Leads_Routes {
             return true;
         }
         return new WP_Error('rest_forbidden', 'You do not have access to the messages on this site.', ['status' => self::denied_status()]);
+    }
+
+    /**
+     * Every message at once, as a file (the CSV export): administrators only
+     * (manage_options). An Editor reads and answers the messages one by one,
+     * as WordPress lets them see a commenter's email.
+     */
+    public static function can_export() {
+        if (current_user_can(WebMaven_Leads::SETTINGS_CAPABILITY)) {
+            return true;
+        }
+        return new WP_Error('rest_forbidden', 'Only an administrator can export the messages.', ['status' => self::denied_status()]);
+    }
+
+    /** Changing, answering (it emails the visitor) and deleting a message: the Messages capability and the one for writing. */
+    public static function can_write() {
+        if (WebMaven_Leads::can_write()) {
+            return true;
+        }
+        return new WP_Error('rest_forbidden', 'You can read the messages on this site, but not change, answer or delete them.', ['status' => self::denied_status()]);
     }
 
     public static function can_change_settings() {
@@ -261,7 +283,7 @@ final class WebMaven_Leads_Routes {
         if (preg_match('/^([A-Z_]+):\s*(.*)$/s', $e->getMessage(), $m)) {
             return new WP_Error(strtolower($m[1]), $m[2], ['status' => self::STATUS_FOR[$m[1]] ?? 400]);
         }
-        WebMaven_Log::write('WPMaven messages: a request failed (' . get_class($e) . ').');
+        WebMaven_Log::write('a messages request failed (' . get_class($e) . ').');
         return new WP_Error('messages_failed', 'Something went wrong with your messages. Try again.', ['status' => 500]);
     }
 }

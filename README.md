@@ -11,7 +11,7 @@
 
 WPMaven is the first AI Business Creator and Manager for WordPress. Describe your business in a sentence and WPMaven creates it, runs it and grows it. It does the marketing for you, including UGC videos that sell your business and messages that reach out to your customers. You manage everything on WhatsApp.
 
-Install it from the [WordPress.org plugin directory](https://wordpress.org/plugins/wpmaven/), or start at [wpmaven.ai](https://wpmaven.ai).
+Install it from the [WordPress.org plugin directory](https://wordpress.org/plugins/wpmaven-ai/), or start at [wpmaven.ai](https://wpmaven.ai).
 
 ## What WPMaven does
 
@@ -41,7 +41,7 @@ The source of the WPMaven plugin as it ships on WordPress.org. It is published f
 
 ## Building the plugin
 
-`build.sh` installs the admin app's packages from the public npm registry (`npm ci`), builds the app, and writes `dist/wpmaven.zip`, the same zip WordPress.org serves for this version.
+`build.sh` installs the admin app's packages from the public npm registry (`npm ci`), builds the app, and writes `dist/wpmaven-ai.zip`, the same zip WordPress.org serves for this version. Its folder is `wpmaven-ai/`, the plugin's slug in the directory.
 
 **Linux and macOS.** You need Node.js 20 or later with npm, and `zip` (macOS has it already; on Debian and Ubuntu, `sudo apt install zip`).
 
@@ -61,18 +61,18 @@ To check a copy of the plugin:
 
 ```sh
 # a zip from this repository's releases: built by the release workflow, from this source
-gh attestation verify wpmaven.zip -R wpmaven/wpmaven
+gh attestation verify wpmaven-ai.zip -R wpmaven/wpmaven
 
 # any copy, WordPress.org's download included (it zips the same files again):
 # every file is the one in this version's SHA256SUMS
-unzip -q wpmaven.zip && sha256sum -c SHA256SUMS
+unzip -q wpmaven-ai.zip && sha256sum -c SHA256SUMS
 ```
 
 On macOS, `shasum -a 256 -c SHA256SUMS` does what `sha256sum -c` does.
 
 ## Questions and bug reports
 
-Please use the plugin's [support forum on WordPress.org](https://wordpress.org/support/plugin/wpmaven/). This repository does not take pull requests: changes are made in the private repository and appear here with the next release.
+Please use the plugin's [support forum on WordPress.org](https://wordpress.org/support/plugin/wpmaven-ai/). This repository does not take pull requests: changes are made in the private repository and appear here with the next release.
 
 ## Licence
 

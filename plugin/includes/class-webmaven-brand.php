@@ -310,11 +310,6 @@ final class WebMaven_Brand {
      * @param mixed $data The `data` of the answer.
      */
     public static function remember($data) {
-        // Inside a call WPMaven guards with a before/after check, a write here
-        // would read as a change; the next ordinary request keeps it instead.
-        if (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call()) {
-            return;
-        }
         $record = self::from_plan($data);
         if ($record === null) {
             return;
@@ -341,9 +336,6 @@ final class WebMaven_Brand {
             return;
         }
         if (!function_exists('current_user_can') || !current_user_can('edit_posts')) {
-            return;
-        }
-        if (class_exists('WebMaven_Self_Protect') && WebMaven_Self_Protect::in_guarded_call()) {
             return;
         }
         if (get_transient(self::LOCK)) {

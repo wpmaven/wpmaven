@@ -70,6 +70,9 @@ final class WebMaven_Leads {
     /** Who reads and answers messages: editors and above, by default. */
     const CAPABILITY_FILTER = 'wpmaven_messages_capability';
     const DEFAULT_CAPABILITY = 'edit_others_posts';
+    /** Who changes, answers and deletes messages, besides reading them (the wpmaven_messages_write_capability filter). */
+    const WRITE_CAPABILITY_FILTER = 'wpmaven_messages_write_capability';
+    const DEFAULT_WRITE_CAPABILITY = 'moderate_comments';
     /** Who changes how long messages are kept and what deleting the plugin removes. */
     const SETTINGS_CAPABILITY = 'manage_options';
 
@@ -191,6 +194,8 @@ final class WebMaven_Leads {
 
     private static $initialized = false;
     private static $install_tried = false;
+    /** The database's error from the last install() that failed. */
+    private static $install_error = '';
     /** The alert report this request sends at its end: 'raise', 'resolve' or null. */
     private static $alert = null;
     private static $alert_hooked = false;
@@ -212,11 +217,11 @@ final class WebMaven_Leads {
         add_action('wpcf7_mail_sent', [__CLASS__, 'on_cf7'], 10, 1);
         add_action('wpcf7_mail_failed', [__CLASS__, 'on_cf7'], 10, 1);
         add_action('gform_after_submission', [__CLASS__, 'on_gravityforms'], 10, 2);
-        // The daily clean-up, scheduled again if it ever goes missing.
+        // The daily clean-up: kept scheduled while the site is connected, and
+        // scheduled by the first message kept (capture). On a site that is
+        // not connected it ends itself once no message is left (purge).
         add_action(self::PURGE_HOOK, [__CLASS__, 'purge']);
-        if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled(self::PURGE_HOOK)) {
-            wp_schedule_event(time() + self::HOUR, 'daily', self::PURGE_HOOK);
-        }
+        add_action('init', [__CLASS__, 'schedule_purge']);
         if (defined('WEBMAVEN_WP_FILE') && function_exists('register_deactivation_hook')) {
             register_deactivation_hook(WEBMAVEN_WP_FILE, [__CLASS__, 'on_deactivate']);
         }
@@ -228,12 +233,44 @@ final class WebMaven_Leads {
         }
     }
 
+    /** Whether the site is connected to WPMaven (it holds its instance id). */
+    private static function connected() {
+        $instance_id = class_exists('WebMaven_Alert_Detector')
+            ? WebMaven_Alert_Detector::instance_id()
+            : (string) get_option('webmaven_wp_instance_id', '');
+        return $instance_id !== '';
+    }
+
+    /** On init: the daily clean-up stays scheduled while the site is connected. */
+    public static function schedule_purge() {
+        if (self::connected()) {
+            self::keep_purge_scheduled();
+        }
+    }
+
+    private static function keep_purge_scheduled() {
+        if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled(self::PURGE_HOOK)) {
+            wp_schedule_event(time() + self::HOUR, 'daily', self::PURGE_HOOK);
+        }
+    }
+
     // ── Who, how ───────────────────────────────────────────────────────────
 
     /** The capability that reads and answers messages (the wpmaven_messages_capability filter). */
     public static function capability() {
         $cap = function_exists('apply_filters') ? apply_filters(self::CAPABILITY_FILTER, self::DEFAULT_CAPABILITY) : self::DEFAULT_CAPABILITY; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- CAPABILITY_FILTER is wpmaven_messages_capability, WPMaven's own filter, named after the plugin's slug
         return is_string($cap) && trim($cap) !== '' ? trim($cap) : self::DEFAULT_CAPABILITY;
+    }
+
+    /** The capability that changes, answers and deletes messages, with capability() (the wpmaven_messages_write_capability filter). */
+    public static function write_capability() {
+        $cap = function_exists('apply_filters') ? apply_filters(self::WRITE_CAPABILITY_FILTER, self::DEFAULT_WRITE_CAPABILITY) : self::DEFAULT_WRITE_CAPABILITY; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- WRITE_CAPABILITY_FILTER is wpmaven_messages_write_capability, WPMaven's own filter, named after the plugin's slug
+        return is_string($cap) && trim($cap) !== '' ? trim($cap) : self::DEFAULT_WRITE_CAPABILITY;
+    }
+
+    /** Whether the current user may change, answer and delete messages: both capabilities. */
+    public static function can_write(): bool {
+        return function_exists('current_user_can') && current_user_can(self::capability()) && current_user_can(self::write_capability());
     }
 
     /** Messages with status new; 0 when the table is missing. */
@@ -406,21 +443,33 @@ final class WebMaven_Leads {
         return (string) get_option(self::DB_VERSION_OPTION, '') === self::DB_VERSION;
     }
 
-    /** The tables exist (created now when needed, at most one try per request). */
+    /** Set for a day when the tables could not be created: no try before it expires. */
+    const INSTALL_FAILED = 'webmaven_leads_install_failed';
+
+    /**
+     * The tables exist (created now when needed). A failure is written to
+     * the log once and tried again a day later, never on every page.
+     */
     public static function maybe_install() {
         if (self::installed()) {
             return true;
         }
-        if (self::$install_tried) {
+        if (self::$install_tried || get_transient(self::INSTALL_FAILED)) {
             return false;
         }
         self::$install_tried = true;
         try {
-            return self::install();
+            $done = self::install();
+            $why = $done ? '' : self::$install_error;
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WPMaven messages: the tables could not be created (' . get_class($e) . ').');
-            return false;
+            $done = false;
+            $why = get_class($e);
         }
+        if (!$done) {
+            set_transient(self::INSTALL_FAILED, 1, self::DAY);
+            WebMaven_Log::write('the messages tables could not be created' . ($why !== '' ? ': ' . $why : '.'));
+        }
+        return $done;
     }
 
     /** Creates or upgrades both tables (dbDelta), then records the version. */
@@ -432,6 +481,33 @@ final class WebMaven_Leads {
         $charset = method_exists($wpdb, 'get_charset_collate') ? $wpdb->get_charset_collate() : '';
         $leads = self::table();
         $events = self::events_table();
+        // A refused CREATE (no right to create tables) is not printed on the
+        // page: maybe_install() writes it to the log once instead.
+        self::$install_error = '';
+        $suppressed = method_exists($wpdb, 'suppress_errors') ? $wpdb->suppress_errors(true) : null;
+        try {
+            self::create_tables($leads, $events, $charset);
+            $exist = self::table_exists($leads) && self::table_exists($events);
+        } finally {
+            if ($suppressed !== null) {
+                $wpdb->suppress_errors($suppressed);
+            }
+        }
+        if (!$exist) {
+            return false;
+        }
+        update_option(self::DB_VERSION_OPTION, self::DB_VERSION, true);
+        return true;
+    }
+
+    /** The two CREATE TABLE statements, run through dbDelta; the first error the database gave is kept. */
+    private static function create_tables($leads, $events, $charset) {
+        global $wpdb;
+        $note = static function () use ($wpdb) {
+            if (self::$install_error === '' && is_string($wpdb->last_error ?? null) && $wpdb->last_error !== '') {
+                self::$install_error = $wpdb->last_error;
+            }
+        };
         dbDelta("CREATE TABLE {$leads} (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   created_at datetime NOT NULL,
@@ -459,6 +535,7 @@ final class WebMaven_Leads {
   KEY form (source,form_id),
   KEY email (email(64))
 ) {$charset};");
+        $note();
         dbDelta("CREATE TABLE {$events} (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   lead_id bigint(20) unsigned NOT NULL,
@@ -469,11 +546,7 @@ final class WebMaven_Leads {
   PRIMARY KEY  (id),
   KEY lead_at (lead_id,at)
 ) {$charset};");
-        if (!self::table_exists($leads) || !self::table_exists($events)) {
-            return false;
-        }
-        update_option(self::DB_VERSION_OPTION, self::DB_VERSION, true);
-        return true;
+        $note();
     }
 
     private static function table_exists($name) {
@@ -695,9 +768,11 @@ final class WebMaven_Leads {
             'updated_at' => $now,
         ], ['%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s']);
         if (!$ok) {
-            WebMaven_Log::write('WPMaven messages: a form message was not saved.');
+            // Never the database's words: they can quote the visitor's text.
+            WebMaven_Log::write('a form message could not be saved.');
             return 0;
         }
+        self::keep_purge_scheduled();
         if (!$spam && self::kind_of($intent, $parsed['message']) === 'conversation') {
             self::queue_alert('raise');
         }
@@ -903,7 +978,7 @@ final class WebMaven_Leads {
 
     private static function capture_failed($plugin, \Throwable $e) {
         // Never the visitor's text: the exception's class only.
-        WebMaven_Log::write('WPMaven messages: a ' . $plugin . ' message was not kept (' . get_class($e) . ').');
+        WebMaven_Log::write('a ' . $plugin . ' message was not kept (' . get_class($e) . ').');
     }
 
     private static function referer() {
@@ -1880,7 +1955,7 @@ final class WebMaven_Leads {
                 : ['instanceId' => $instance_id, 'alerts' => [], 'resolvedTypes' => [self::ALERT_TYPE]];
             $client->make_request('/alerts/report', 'POST', $body, null, self::ALERT_TIMEOUT);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WPMaven messages: the new-message alert was not sent (' . get_class($e) . ').');
+            WebMaven_Log::write('the new-message alert was not sent (' . get_class($e) . ').');
         }
     }
 
@@ -1928,8 +2003,14 @@ final class WebMaven_Leads {
                 gmdate('Y-m-d H:i:s', time() - self::IP_HASH_KEEP_SECONDS)
             ));
             self::resolve_if_cleared($unseen > 0);
+            // Nothing left to clean on a site that is not connected: the event
+            // ends until the next message is kept.
+            if (!self::connected() && function_exists('wp_unschedule_hook')
+                && $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM %i', self::table())) === '0') { // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WPMaven's own messages table, which no WordPress function reads or writes; once a day
+                wp_unschedule_hook(self::PURGE_HOOK);
+            }
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WPMaven messages: the daily clean-up stopped (' . get_class($e) . ').');
+            WebMaven_Log::write('the daily clean-up of the messages stopped (' . get_class($e) . ').');
         }
     }
 

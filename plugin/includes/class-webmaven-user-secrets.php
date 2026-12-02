@@ -36,6 +36,17 @@ class WebMaven_User_Secrets {
     ];
 
     /**
+     * The hash that stands in for a login sent to WPMaven's service: the
+     * first 16 hex characters of the SHA-256 of the login in lowercase (how
+     * WordPress compares logins when someone signs in), so the service can
+     * compare a login with one it knows ("admin") without the site sending
+     * it.
+     */
+    public static function login_hash(string $login): string {
+        return $login === '' ? '' : substr(hash('sha256', function_exists('mb_strtolower') ? mb_strtolower($login, 'UTF-8') : strtolower($login)), 0, 16);
+    }
+
+    /**
      * Reduce any get_users() row to the safe projection. Accepts a WP_User,
      * an stdClass from a partial-fields query, or an associative array; the
      * output only ever carries SAFE_USER_FIELDS, so a secret column that rode

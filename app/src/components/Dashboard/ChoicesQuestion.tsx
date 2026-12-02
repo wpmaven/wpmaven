@@ -10,9 +10,8 @@ import { choicesFor, type Choice, type ChoiceKey } from '../../utils/siteChoices
  * connected, before WPMaven's other screens, for administrators, while a
  * choice the site offers has no answer. The setup screens' own look (the
  * first page, Manage my site) with the switches of Settings, What your site
- * shares: each one starts at what the site does now (GET /choices), so off
- * on a new site and on where WPMaven Agent keeps what a site from before the
- * choices always did; every one saved as an answer on Continue (POST
+ * shares: each one starts at what the site does now (GET /choices), which
+ * is off for every choice not answered yet; every one saved as an answer on Continue (POST
  * /choices), and changed any time in Settings. An answer from the site that
  * does not come holds nobody.
  */

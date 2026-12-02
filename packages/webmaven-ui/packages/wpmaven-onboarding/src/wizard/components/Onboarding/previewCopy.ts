@@ -29,6 +29,8 @@ const CAPTIONS: Record<OnboardingStep, string> = {
 export const PREVIEW_COPY_EN = {
   /** The bar on the frame while it shows the picked style only. */
   styleNote: 'Only the style. Your real site appears here once it is built.',
+  /** The bar on the frame while it shows the homepage's early draft (plain colour blocks where its pictures will go). */
+  draftNote: 'First draft of your homepage. The pictures are on their way.',
   /** The line over the frame, by step. */
   captions: CAPTIONS,
   /** The address pill before the site has a name. */

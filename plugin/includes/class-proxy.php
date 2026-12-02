@@ -23,6 +23,15 @@ class WebMaven_Proxy {
      * forwards, for the tiers the table names, with this site's own business
      * in the path. Each refusal happens here, before any call, and the API
      * enforces the same rules again from the signed actor claim.
+     *
+     * The table forwards none of the edit service's changes through here
+     * (a change, its publish, undo, discard or share), for any role: this
+     * proxy passes a body on as it is. The plugin's own routes send them,
+     * each with its own checks first: the editor's
+     * (WebMaven_Edits_REST, administrators only) and the Store, Blog and
+     * Media screens' (WebMaven_Store_Routes: the tier, the capability
+     * WordPress asks for each product, post or file, and the spend check
+     * for AI work).
      */
     public function handle_api_proxy($request) {
         // The path from the route's own URL only: a ?path= query or a JSON

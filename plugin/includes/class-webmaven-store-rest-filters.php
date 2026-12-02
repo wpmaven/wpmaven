@@ -17,7 +17,8 @@
  *    means "not printed", samples included) and wpmaven_no_photo.
  *  - The media collection takes wpmaven_no_alt and wpmaven_unused (the
  *    where-used index), and wpmaven_uses=1 adds `wpmaven: {uses}` to each
- *    file (one where-used pass for the page).
+ *    file (one where-used pass for the page); all three only for a user who
+ *    may upload files, ignored for anyone else.
  *  - Posts and pages answer `wpmaven: {designOwned, excerpt, summary, sitePage}` in
  *    the edit context, to users who can edit them. A list asks for these
  *    with LIST_POST_FIELDS and never for WordPress's own content or excerpt:
@@ -417,6 +418,7 @@ final class WebMaven_Store_Rest_Filters {
         if (!is_array($params)) {
             return $params;
         }
+        // Read only for a user who may upload files (media_filters_allowed).
         $params['wpmaven_no_alt'] = [
             'description' => 'Only images without a description for people who cannot see them.',
             'type' => 'boolean',
@@ -432,8 +434,18 @@ final class WebMaven_Store_Rest_Filters {
         return $params;
     }
 
+    /**
+     * Whether the signed-in user may use the media list's own filters and
+     * counts: someone who may upload files (the Media screen's users). For
+     * anyone else (a visitor, a subscriber) they are ignored, so where a
+     * file is used, drafts and private posts included, is never told.
+     */
+    private static function media_filters_allowed(): bool {
+        return function_exists('current_user_can') && current_user_can('upload_files');
+    }
+
     public static function media_query($args, $request) {
-        if (!is_array($args)) {
+        if (!is_array($args) || !self::media_filters_allowed()) {
             return $args;
         }
         if (self::flag(self::param($request, 'wpmaven_no_alt'))) {
@@ -458,7 +470,7 @@ final class WebMaven_Store_Rest_Filters {
 
     public static function prepare_attachment($response, $post, $request) {
         if (!self::flag(self::param($request, 'wpmaven_uses')) || !class_exists('WebMaven_Media_Usage')
-            || !is_object($response) || !method_exists($response, 'get_data')) {
+            || !is_object($response) || !method_exists($response, 'get_data') || !self::media_filters_allowed()) {
             return $response;
         }
         $data = $response->get_data();

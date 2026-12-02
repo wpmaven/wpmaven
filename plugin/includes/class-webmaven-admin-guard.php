@@ -1,40 +1,49 @@
 <?php
 /**
- * The site's administrators stay.
+ * The site's administrators stay, and WPMaven's account stays what the owner
+ * made it.
  *
  * While a call from WPMaven's service runs (activate(), after the webhook
- * handler's token check), two accounts and the administrator role are out of
- * its reach, whatever path the call takes:
+ * handler's token check), these are out of its reach, whatever path the call
+ * takes:
  *
  *   - the site's LAST administrator: deleting or demoting it leaves nobody
- *     who can manage the site, and cuts WPMaven off;
- *   - the administrator WPMaven works through: the account the webhook
- *     handler runs as (the first administrator by login, the same query the
- *     handler uses, see webhook_admin()). Deleting or demoting it cuts
- *     WPMaven off from the site;
+ *     who can manage the site;
  *   - the administrator ROLE: it cannot be deleted, reset or lose a
- *     capability.
+ *     capability;
+ *   - WPMaven's own account (WebMaven_Service_Account), the one a call runs
+ *     as: it cannot be deleted, and it gains no role and no capability (its
+ *     stored capabilities never change during a call);
+ *   - the account's role (wpmaven_remote): its definition never changes
+ *     during a call, so no capability is added to it. Another plugin that
+ *     changes every role (its activation adds a capability to each) is not
+ *     stopped for it: its other changes are written, and this role keeps
+ *     WPMaven's own list (WebMaven_Service_Account), quietly.
  *
  * WordPress's own hooks stop the change before it is written: delete_user and
  * remove_user_from_blog fire before a user is deleted,
  * update/delete_user_metadata before a role change reaches the database,
- * pre_update_option and delete_option before the role definitions change.
- * Whatever code path ends in wp_delete_user(), WP_User::set_role(),
- * remove_role(), remove_cap() or update_option(wp_user_roles) is stopped,
- * with the reason. The refusal is an Error, not an Exception, so a plugin's
- * catch (Exception $e) cannot swallow it and carry on as if it had worked.
- * (A call cannot manage users at all: the capability limit, WebMaven_Remote_Caps,
- * takes those capabilities away; this guard holds even so.)
+ * pre_update_option and delete_option before the role definitions change,
+ * grant_super_admin before a network administrator is added. Whatever code
+ * path ends in wp_delete_user(), WP_User::set_role(), add_cap(),
+ * remove_role(), remove_cap(), grant_super_admin() or
+ * update_option(wp_user_roles) is stopped, with the reason (a change to
+ * WPMaven's role is undone instead). The refusal is an
+ * Error, not an Exception, so a plugin's catch (Exception $e) cannot swallow
+ * it and carry on as if it had worked. (A call cannot manage users at all:
+ * the capability limit, WebMaven_Remote_Caps, takes those capabilities away;
+ * this guard holds even so.)
  *
  * Nothing here refuses the owner's own work in wp-admin: the hooks only act
- * while a call runs.
+ * while a call runs. Deleting WPMaven's account there is the owner's off
+ * switch.
  */
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-/** Thrown to stop a change to a protected administrator or to the administrator role. */
+/** Thrown to stop a change to a protected account or to a protected role. */
 class WebMaven_Admin_Guard_Refusal extends \Error {
 }
 
@@ -49,11 +58,15 @@ class WebMaven_Admin_Guard {
         'switch_themes', 'edit_theme_options', 'update_core',
     ];
 
-    const REFUSAL_LAST = 'This is refused: %s is the only administrator of this site. Deleting or demoting it would leave nobody who can manage the site, and would cut WPMaven off from it. Add another administrator first.';
+    const REFUSAL_LAST = 'This is refused: %s is the only administrator of this site. Deleting or demoting it would leave nobody who can manage the site. Add another administrator first.';
 
-    const REFUSAL_WPMAVEN = 'This is refused: %s is the administrator account WPMaven works through on this site. Deleting or demoting it would cut WPMaven off from the site. Another administrator can be changed instead.';
+    const REFUSAL_ACCOUNT = 'This is refused: %s is WPMaven\'s own account on this site. Only an administrator of the site changes or deletes it, under Users.';
 
-    const REFUSAL_ROLE = 'This is refused: it would delete or weaken the administrator role, which the site\'s administrators and WPMaven need.';
+    const REFUSAL_ROLE = 'This is refused: it would delete or weaken the administrator role, which the site\'s administrators need.';
+
+    const REFUSAL_ACCOUNT_ROLE = 'This is refused: the role of WPMaven\'s own account changes only with the plugin, never during a change WPMaven makes.';
+
+    const REFUSAL_SUPER_ADMIN = 'This is refused: a change WPMaven makes never adds a network administrator.';
 
     /** @var bool */
     private static $active = false;
@@ -61,23 +74,28 @@ class WebMaven_Admin_Guard {
     /** @var string */
     private static $context = '';
 
-    /** @var int The account the webhook handler set as the current user. */
-    private static $acting_admin = 0;
+    /** @var int The account the webhook handler set as the current user (WPMaven's own). */
+    private static $acting = 0;
 
     // ── State ──────────────────────────────────────────────────────────────
 
-    /** A call from WPMaven's service runs from here to the end of the request. */
-    public static function activate($context, $acting_admin = 0) {
+    /** A call from WPMaven's service runs from here to the end of the request, as $acting (WPMaven's account). */
+    public static function activate($context, $acting = 0) {
         self::$active = true;
         self::$context = (string) $context;
-        self::$acting_admin = (int) $acting_admin;
+        self::$acting = (int) $acting;
     }
 
     /** For tests and for code that hands control back to the owner. */
     public static function deactivate() {
         self::$active = false;
         self::$context = '';
-        self::$acting_admin = 0;
+        self::$acting = 0;
+    }
+
+    /** The account the call runs as (0 when none was given). */
+    public static function acting() {
+        return self::$acting;
     }
 
     public static function is_active() {
@@ -97,19 +115,10 @@ class WebMaven_Admin_Guard {
         add_filter('delete_user_metadata', [__CLASS__, 'filter_delete_user_meta'], 0, 5);
         add_filter('pre_update_option', [__CLASS__, 'filter_pre_update_option'], 0, 3);
         add_action('delete_option', [__CLASS__, 'on_delete_option'], 0, 1);
+        add_action('grant_super_admin', [__CLASS__, 'on_grant_super_admin'], 0, 1);
     }
 
     // ── Who is protected ───────────────────────────────────────────────────
-
-    /**
-     * The administrator the webhook handler runs as. The ONE definition: the
-     * handler and the REST fallback call this, so the account protected here
-     * is always the account WPMaven actually uses.
-     */
-    public static function webhook_admin() {
-        $admins = get_users(['role' => self::ROLE, 'number' => 1]);
-        return !empty($admins) ? $admins[0] : null;
-    }
 
     /** @return int[] Every administrator of this site. */
     public static function admin_ids() {
@@ -131,37 +140,33 @@ class WebMaven_Admin_Guard {
         return count(array_diff(self::admin_ids(), [$user_id])) === 0;
     }
 
-    /** @return int[] The accounts WPMaven works through right now. */
-    public static function acting_ids() {
-        $ids = [];
-        if (self::$acting_admin > 0) {
-            $ids[] = self::$acting_admin;
+    /** True when this user is WPMaven's own account: the one a call runs as, or the one the site keeps. */
+    public static function is_wpmaven_account($user_id) {
+        $user_id = (int) $user_id;
+        if ($user_id <= 0) {
+            return false;
         }
-        if (self::$active && function_exists('get_current_user_id') && get_current_user_id() > 0) {
-            $ids[] = (int) get_current_user_id();
+        if (self::$acting > 0 && $user_id === self::$acting) {
+            return true;
         }
-        $first = self::webhook_admin();
-        if ($first) {
-            $ids[] = (int) $first->ID;
-        }
-        return array_values(array_unique($ids));
+        return class_exists('WebMaven_Service_Account') && WebMaven_Service_Account::is_account($user_id);
     }
 
     /**
-     * Why this user may not be deleted or demoted, or null. Only an
-     * administrator can be protected: demoting anyone else changes nothing
-     * for the site's management.
+     * Why this user may not be deleted or demoted, or null: the site's last
+     * administrator, or WPMaven's own account. Any other user stays
+     * manageable (a call cannot manage users anyway).
      */
     public static function protection_reason($user_id) {
         $user_id = (int) $user_id;
-        if ($user_id <= 0 || !self::is_admin_user($user_id)) {
+        if ($user_id <= 0) {
             return null;
         }
         if (self::is_last_admin($user_id)) {
             return self::branded(sprintf(self::REFUSAL_LAST, self::label($user_id)));
         }
-        if (in_array($user_id, self::acting_ids(), true)) {
-            return self::branded(sprintf(self::REFUSAL_WPMAVEN, self::label($user_id)));
+        if (self::is_wpmaven_account($user_id)) {
+            return self::branded(sprintf(self::REFUSAL_ACCOUNT, self::label($user_id)));
         }
         return null;
     }
@@ -238,6 +243,10 @@ class WebMaven_Admin_Guard {
         if (!self::$active || $meta_key !== self::caps_key()) {
             return $check;
         }
+        // WPMaven's own account gains nothing and loses nothing during a call.
+        if (self::is_wpmaven_account($user_id)) {
+            self::refuse(self::protection_reason($user_id));
+        }
         if (!self::caps_keep_admin($meta_value)) {
             $reason = self::protection_reason($user_id);
             if ($reason !== null) {
@@ -253,9 +262,15 @@ class WebMaven_Admin_Guard {
             return $check;
         }
         if ($delete_all) {
-            foreach (self::admin_ids() as $admin_id) {
-                if (self::protection_reason($admin_id) !== null) {
-                    self::refuse(self::protection_reason($admin_id));
+            $ids = self::admin_ids();
+            $ids[] = self::$acting;
+            if (class_exists('WebMaven_Service_Account')) {
+                $ids[] = WebMaven_Service_Account::stored_id();
+            }
+            foreach ($ids as $id) {
+                $reason = self::protection_reason($id);
+                if ($reason !== null) {
+                    self::refuse($reason);
                 }
             }
             return $check;
@@ -271,10 +286,28 @@ class WebMaven_Admin_Guard {
         return is_string($option) && preg_match('/user_roles$/', $option) === 1;
     }
 
-    /** pre_update_option: the role definitions may gain, never lose, the administrator. */
+    /**
+     * pre_update_option: the role definitions may gain, never lose, the
+     * administrator; WPMaven's role keeps its own list.
+     */
     public static function filter_pre_update_option($value, $option, $old_value) {
         if (!self::$active || !self::is_roles_option($option)) {
             return $value;
+        }
+        // WPMaven's role stays as the plugin wrote it: a change another
+        // plugin makes to it (one that adds a capability to every role) is
+        // undone, and the rest of that plugin's change is written.
+        $account_role = class_exists('WebMaven_Service_Account') ? WebMaven_Service_Account::ROLE : 'wpmaven_remote';
+        $old_account = is_array($old_value) && isset($old_value[$account_role]) ? $old_value[$account_role] : null;
+        $new_account = is_array($value) && isset($value[$account_role]) ? $value[$account_role] : null;
+        if ($old_account !== $new_account && is_array($value)) {
+            $kept = self::account_role_entry($old_account);
+            if ($kept === null) {
+                unset($value[$account_role]);
+            } else {
+                $value[$account_role] = $kept;
+            }
+            self::keep_role_in_memory($option, $account_role, $kept);
         }
         $old_caps = (is_array($old_value) && isset($old_value[self::ROLE]['capabilities']) && is_array($old_value[self::ROLE]['capabilities']))
             ? $old_value[self::ROLE]['capabilities'] : [];
@@ -291,10 +324,61 @@ class WebMaven_Admin_Guard {
         return $value;
     }
 
+    /**
+     * WPMaven's role as it stays during a call: WebMaven_Service_Account's
+     * list under the name it had, or null when the site had no such role
+     * (it is created only from wp-admin, never during a call).
+     */
+    private static function account_role_entry($old) {
+        if (!is_array($old)) {
+            return null;
+        }
+        if (!class_exists('WebMaven_Service_Account')) {
+            return $old;
+        }
+        return [
+            'name' => isset($old['name']) && is_string($old['name']) ? $old['name'] : WebMaven_Service_Account::ROLE_NAME,
+            'capabilities' => WebMaven_Service_Account::role_caps(),
+        ];
+    }
+
+    /**
+     * The roles WordPress holds for this request follow: the other plugin
+     * changed them in memory before writing them, and capabilities are read
+     * from there for the rest of the request.
+     */
+    private static function keep_role_in_memory($option, $role, $entry) {
+        if (!function_exists('wp_roles')) {
+            return;
+        }
+        $roles = wp_roles();
+        if (!is_object($roles) || !isset($roles->role_key) || $roles->role_key !== $option) {
+            return;
+        }
+        if ($entry === null) {
+            unset($roles->roles[$role], $roles->role_objects[$role], $roles->role_names[$role]);
+            return;
+        }
+        $roles->roles[$role] = $entry;
+        $roles->role_names[$role] = $entry['name'];
+        if (isset($roles->role_objects[$role]) && is_object($roles->role_objects[$role])) {
+            $roles->role_objects[$role]->capabilities = $entry['capabilities'];
+        } elseif (class_exists('WP_Role')) {
+            $roles->role_objects[$role] = new \WP_Role($role, $entry['capabilities']);
+        }
+    }
+
     /** delete_option: fires before the role definitions are deleted. */
     public static function on_delete_option($option) {
         if (self::$active && self::is_roles_option($option)) {
             self::refuse(self::REFUSAL_ROLE);
+        }
+    }
+
+    /** grant_super_admin: fires before a network administrator is added. */
+    public static function on_grant_super_admin($user_id) {
+        if (self::$active) {
+            self::refuse(self::REFUSAL_SUPER_ADMIN);
         }
     }
 

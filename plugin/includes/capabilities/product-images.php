@@ -19,10 +19,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['set_product_image_if_missing'] = ['WebMaven_Cap_Product_Images', 'set_if_missing'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
 
 class WebMaven_Cap_Product_Images {
 
@@ -43,6 +40,7 @@ class WebMaven_Cap_Product_Images {
         if ($product_id <= 0 || get_post_type($product_id) !== 'product') {
             return $answer(false, 'not_found');
         }
+        WebMaven_Remote_Caps::check('edit_post', 'change product ' . $product_id, $product_id);
         if ((string) get_post_meta($product_id, self::PRODUCT_KEY_META, true) === '') {
             return $answer(false, 'not_wpmaven');
         }

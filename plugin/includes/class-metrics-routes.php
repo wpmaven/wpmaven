@@ -105,12 +105,13 @@ class WebMaven_Metrics_Routes {
                     'metrics' => $metrics,
                 ],
             ]);
-        } catch (\Exception $e) {
-            WebMaven_Log::write("WebMaven Metrics: Failed to collect {$source} metrics — " . $e->getMessage());
+        } catch (\Throwable $e) {
+            WebMaven_Log::write("the {$source} figures could not be read: " . $e->getMessage());
 
+            // The reason stays in the site's log: the answer names no file, query or path.
             return new \WP_REST_Response([
                 'success' => false,
-                'error' => "Failed to collect metrics: " . $e->getMessage(),
+                'error' => 'The ' . sanitize_key((string) $source) . ' figures could not be read on this site.',
             ], 500);
         }
     }

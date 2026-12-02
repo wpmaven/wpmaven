@@ -143,7 +143,7 @@ final class WebMaven_SEO_Fields {
             }
         }
         $own = self::meta_text($post_id, self::OWN_KEYS['ogImage']);
-        $own = $own === '' ? null : (ctype_digit($own) ? (int) $own : $own);
+        $own = $own === '' ? null : (preg_match('/^[0-9]+$/D', (string) $own) === 1 ? (int) $own : $own);
         if (isset($plugin['ogImage'])) {
             $url = self::meta_text($post_id, $plugin['ogImage']);
             if ($url !== '') {
@@ -224,7 +224,7 @@ final class WebMaven_SEO_Fields {
             } else { // ogImage
                 if ($value === null || $value === '') {
                     $out[$field] = null;
-                } elseif (is_int($value) || (is_string($value) && ctype_digit($value))) {
+                } elseif (is_int($value) || (is_string($value) && preg_match('/^[0-9]+$/D', (string) $value) === 1)) {
                     $id = (int) $value;
                     $mime = $id > 0 && function_exists('get_post_mime_type') ? (string) get_post_mime_type($id) : '';
                     if ($id <= 0 || strpos($mime, 'image/') !== 0) {

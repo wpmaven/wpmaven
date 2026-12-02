@@ -3,6 +3,7 @@ import { api, SITE_NOT_CONNECTED_EVENT } from '../services/api';
 import { getStoredToken, setStoredToken, clearStoredToken } from '../utils/helpers';
 import { nameOr } from '../utils/brand';
 import { SiteStateContext, initialSiteState, normalizeSiteState } from '../utils/siteState';
+import { ServiceAccountContext, serviceAccountFrom } from '../utils/serviceAccount';
 
 const AuthContext = createContext();
 
@@ -44,6 +45,10 @@ export function AuthProvider({ children }) {
   // brings the plugin's last answer; every /status read replaces it.
   const [siteState, setSiteState] = useState(() => initialSiteState());
   const [setupNeeded, setSetupNeeded] = useState(() => window.WEBMAVEN_WP_DATA?.setupNeeded === true);
+  // WPMaven's own account on the site, which its changes run as: 'ok',
+  // 'missing' (removed: nothing can change the site until an administrator
+  // allows it again), or null (not an administrator, not connected).
+  const [serviceAccount, setServiceAccount] = useState(null);
   const [continuedForNow, setContinuedForNow] = useState(() => readContinuedForNow());
   const [skipFailed, setSkipFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -55,6 +60,7 @@ export function AuthProvider({ children }) {
     setOnboardingCompleted(status?.onboarding_completed !== false);
     if (status && status.site_state) setSiteState(normalizeSiteState(status.site_state));
     setSetupNeeded(status?.setup_needed === true);
+    setServiceAccount(serviceAccountFrom(status));
   }, []);
 
   const checkAuthStatus = useCallback(async () => {
@@ -83,6 +89,7 @@ export function AuthProvider({ children }) {
             setOnboardingCompleted(true);
             // A site that is not connected never needs setup.
             setSetupNeeded(false);
+            setServiceAccount(null);
             clearStoredToken();
           }
     } catch (error) {
@@ -286,6 +293,11 @@ export function AuthProvider({ children }) {
     setContinuedForNow(true);
   }, []);
 
+  const serviceAccountValue = React.useMemo(
+    () => ({ status: serviceAccount, setStatus: setServiceAccount }),
+    [serviceAccount]
+  );
+
   const value = {
     // State
     isAuthenticated,
@@ -296,6 +308,7 @@ export function AuthProvider({ children }) {
     onboardingCompleted,
     siteState,
     setupNeeded,
+    serviceAccount,
     continuedForNow,
     skipFailed,
     loading,
@@ -315,13 +328,16 @@ export function AuthProvider({ children }) {
     setApiReachable,
     setBackendConnected,
     setOnboardingCompleted,
+    setServiceAccount,
     setError,
   };
 
   return (
     <AuthContext.Provider value={value}>
       <SiteStateContext.Provider value={siteState}>
-        {children}
+        <ServiceAccountContext.Provider value={serviceAccountValue}>
+          {children}
+        </ServiceAccountContext.Provider>
       </SiteStateContext.Provider>
     </AuthContext.Provider>
   );

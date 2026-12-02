@@ -12,6 +12,7 @@ import AgentActive, { agentJustActivated } from './AgentActive';
 import ChoicesQuestion, { choicesKnownAnswered } from './ChoicesQuestion';
 import { siteBrand, isWpmavenSite } from '../../utils/brand';
 import { withPartner } from '../../utils/dashboardSignIn';
+import { ServiceAccountFrame } from './ServiceAccountCard';
 
 export { loadingText };
 
@@ -19,7 +20,21 @@ interface AuthGateProps {
   children: React.ReactNode;
 }
 
+/**
+ * Every screen below, once the site is connected, under the bar that says
+ * WPMaven's account was removed (ServiceAccountFrame): Overview and the
+ * other pages, and the screens before them too. The frame is always there,
+ * so no screen mounts again when the bar comes or goes.
+ */
 function AuthGate({ children }: AuthGateProps) {
+  return (
+    <ServiceAccountFrame>
+      <GatedScreens>{children}</GatedScreens>
+    </ServiceAccountFrame>
+  );
+}
+
+function GatedScreens({ children }: AuthGateProps) {
   const {
     isAuthenticated, loading, setupNeeded, continuedForNow, skipFailed, siteState,
     skipOnboarding, continueForNow, refreshStatus,

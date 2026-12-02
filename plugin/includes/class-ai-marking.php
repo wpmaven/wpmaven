@@ -8,7 +8,8 @@
  * class emits three machine-readable markers, none of them visible text:
  *
  *   1. <meta name="ai-generated" content="true"> in the document head
- *   2. an invisible <!--wpmaven:ai-generated--> HTML comment after the content
+ *   2. an invisible <!--ai-generated--> HTML comment after the content (it
+ *      names nobody, on every site)
  *   3. a data-ai-generated="true" attribute on the core/post-content wrapper
  *      when a block theme renders the page (skipped silently elsewhere)
  *
@@ -34,20 +35,18 @@ class WebMaven_AI_Marking {
     /** Legacy flag create_post has always set on agent-created content. */
     const LEGACY_META_KEY = '_webmaven_fullhtml';
 
-    /** Invisible machine-readable marker appended after the content. */
-    const CONTENT_MARKER = '<!--wpmaven:ai-generated-->';
-
     /**
-     * The same marker on a site under an agency's or a partner's brand
-     * (1.2.31): a visitor who opens the page source finds no name of ours.
+     * Invisible machine-readable marker appended after the content: it names
+     * nobody (no brand in the page's source), whoever's brand the site shows.
      */
-    const NEUTRAL_CONTENT_MARKER = '<!--ai-generated-->';
+    const CONTENT_MARKER = '<!--ai-generated-->';
 
-    /** The marker this site uses. */
+    /** The same marker (older code read it under this name). */
+    const NEUTRAL_CONTENT_MARKER = self::CONTENT_MARKER;
+
+    /** The marker this site uses: the neutral one, on every site. */
     public static function content_marker() {
-        return class_exists('WebMaven_Brand') && !WebMaven_Brand::is_wpmaven()
-            ? self::NEUTRAL_CONTENT_MARKER
-            : self::CONTENT_MARKER;
+        return self::CONTENT_MARKER;
     }
 
     public function __construct() {

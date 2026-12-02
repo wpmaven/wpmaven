@@ -62,12 +62,12 @@ class WebMaven_Core_Routes {
         register_rest_route('webmaven_wp/v1', '/heartbeat', [
             'methods' => 'GET',
             'permission_callback' => '__return_true',
-            // Anonymous liveness ping. It never returns the PHP or WordPress
-            // version: those would tell anyone which known flaws to try.
+            // Anonymous liveness ping. It never returns a version (the
+            // plugin's, PHP's or WordPress's): those would tell anyone which
+            // known flaws to try. Nothing of WPMaven's reads one here.
             'callback' => function() {
                 return new \WP_REST_Response([
                     'ok' => true,
-                    'version' => WEBMAVEN_WP_VERSION,
                     'timestamp' => gmdate('c'),
                 ]);
             },
@@ -137,7 +137,9 @@ class WebMaven_Core_Routes {
 
         register_rest_route('webmaven_wp/v1', '/themes/list', [
             'methods' => 'GET',
-            'permission_callback' => function() { return $this->plugin->current_user_can_use(); },
+            // Every installed theme, active or not: WordPress's own themes endpoint
+            // lists them only to those who can switch themes.
+            'permission_callback' => function() { return current_user_can('switch_themes'); },
             'callback' => [$this, 'list_themes_with_flag'],
         ]);
 
@@ -188,7 +190,13 @@ class WebMaven_Core_Routes {
 
     public function handle_plugin_activation(\WP_REST_Request $req) {
         // Called server-to-server by the WPMaven API. Never log the payload: it
-        // carries the client secret and the authorization code.
+        // carries the client secret and the authorization code. Without
+        // OpenSSL the credentials could not be stored safely: refused before
+        // the code is spent.
+        $refusal = WebMaven_Link_Guard::encryption_refusal();
+        if ($refusal !== null) {
+            return $refusal;
+        }
         $data = $req->get_json_params();
         if (!is_array($data)) {
             $data = array();
@@ -229,10 +237,10 @@ class WebMaven_Core_Routes {
                 'error' => $token_response['error'] ?? 'Unknown error',
                 'instance_id' => $instance_id
             ));
+            // The API's own words stay in the security log: the answer says only what failed.
             return new \WP_REST_Response(array(
                 'success' => false,
                 'error' => 'Failed to exchange authorization code',
-                'debug' => $token_response['error'] ?? 'Unknown error',
                 'instanceId' => $instance_id
             ), 400);
         }
@@ -265,13 +273,6 @@ class WebMaven_Core_Routes {
         if ($tracking_id !== '') {
             update_option('webmaven_wp_tracking_id', $tracking_id);
         }
-
-        WebMaven_WP_Error_Handler::log_security_event('plugin_activated_successfully', array(
-            'instance_id' => $instance_id
-        ));
-
-        // The site is linked: other plugins may act on it (webmaven_connected).
-        do_action('webmaven_connected', $instance_id);
 
         return new \WP_REST_Response(array(
             'success' => true,
@@ -346,6 +347,17 @@ class WebMaven_Core_Routes {
 
         $is_authenticated = in_array($check['state'], ['connected', 'unreachable'], true);
 
+        // PHP without OpenSSL cannot keep the connection's keys: an
+        // administrator learns it here, before choosing Sign In, and a stored
+        // connection reads as lost for that reason, not after a restore.
+        $encryption_missing = !WebMaven_WP_Error_Handler::encryption_available();
+        $connection_reason = null;
+        if ($encryption_missing) {
+            $connection_reason = current_user_can('manage_options') ? 'openssl_missing' : null;
+        } elseif ($unreadable) {
+            $connection_reason = 'unreadable';
+        }
+
         // Whether this site has a business, as the account says (the site
         // state, GET /sites/me): 'completed', 'skipped', 'needed' or 'unknown'
         // (no answer yet: the app opens, the next read decides). A site that
@@ -363,15 +375,28 @@ class WebMaven_Core_Routes {
                 'api_reachable' => (bool) $check['api_reachable'],
                 'connection' => $check['state'],
                 // Why a reconnect is needed, when the site knows: 'unreadable'
-                // (the stored connection no longer decrypts, after a restore).
-                'connection_reason' => $unreadable ? 'unreadable' : null,
-                'instance_id' => $instance_id ?: null,
+                // (the stored connection no longer decrypts, after a restore),
+                // or why connecting cannot work: 'openssl_missing' (PHP has no
+                // OpenSSL; administrators only).
+                'connection_reason' => $connection_reason,
+                // The site's id at WPMaven: for the plugin's staff levels
+                // (owner, store, content) only, never any Author.
+                'instance_id' => ($instance_id && $this->plugin->current_user_api_tier() !== null) ? $instance_id : null,
                 'onboarding' => $onboarding,
                 'setup_needed' => $setup_needed,
                 // For older readers: true unless the account says setup is needed.
                 'onboarding_completed' => $onboarding !== 'needed',
                 'chat_enabled' => function_exists('webmaven_wp_site_chat_enabled') ? webmaven_wp_site_chat_enabled() : false,
-                'site_state' => WebMaven_Site_State::for_script($is_admin),
+                // What the account says about the site (plan, business,
+                // switches, links): for the plugin's staff levels only, as
+                // the id above; null for an Author or a Contributor.
+                'site_state' => $this->plugin->current_user_api_tier() !== null ? WebMaven_Site_State::for_script($is_admin) : null,
+                // WPMaven's own account, which its changes run as: 'ok', or
+                // 'missing' (never created, or removed by the owner: the app
+                // offers "Allow WPMaven's account"). Administrators of a
+                // connected site only.
+                'service_account' => ($is_admin && $is_authenticated && class_exists('WebMaven_Service_Account'))
+                    ? WebMaven_Service_Account::status() : null,
             ],
         ]);
     }
@@ -613,15 +638,31 @@ class WebMaven_Core_Routes {
                     'roles' => $user_count['avail_roles'],
                 ],
                 // This edition runs no command line: 'needs_agent', unless
-                // another plugin reports one (webmaven_site_context_cli).
-                'cli' => apply_filters('webmaven_site_context_cli', [
+                // another plugin reports one (webmaven_site_context_cli,
+                // read-only facts in a fixed shape).
+                'cli' => self::cli_report(apply_filters('webmaven_site_context_cli', [
                     'available' => false,
                     'status' => 'needs_agent',
-                ]),
+                ])),
                 // Which edition runs here, and what needs WPMaven Agent.
                 'edition' => WebMaven_Edition::report(),
             ],
         ]);
+    }
+
+    /** The command line another plugin reported, as {available, status, fallback?}; nothing else it answers. */
+    public static function cli_report($cli): array {
+        if (!is_array($cli)) {
+            return ['available' => false, 'status' => 'needs_agent'];
+        }
+        $out = [
+            'available' => !empty($cli['available']),
+            'status' => is_string($cli['status'] ?? null) ? sanitize_key($cli['status']) : 'unknown',
+        ];
+        if (array_key_exists('fallback', $cli)) {
+            $out['fallback'] = (bool) $cli['fallback'];
+        }
+        return $out;
     }
 
     /**
@@ -691,6 +732,7 @@ class WebMaven_Core_Routes {
             return $pdf;
         }
         header('Content-Type: application/pdf');
+        header('X-Content-Type-Options: nosniff');
         header('Content-Disposition: ' . ($pdf['disposition'] !== '' ? $pdf['disposition'] : 'attachment; filename="report.pdf"'));
         header('Content-Length: ' . strlen($pdf['body']));
         // The PDF's bytes (application/pdf), never read as HTML.
@@ -712,7 +754,9 @@ class WebMaven_Core_Routes {
             return webmaven_wp_not_connected_response();
         }
         $res = $api_client->fetch_binary('/reports/' . $report_id . '/pdf', 90);
-        if (empty($res['success']) || strpos((string) ($res['content_type'] ?? ''), 'application/pdf') === false) {
+        // Only a PDF goes to the browser: its type says so and its bytes start as a PDF's do.
+        if (empty($res['success']) || strpos((string) ($res['content_type'] ?? ''), 'application/pdf') === false
+            || strncmp((string) ($res['body'] ?? ''), '%PDF-', 5) !== 0) {
             $out = ['success' => false, 'error' => 'The report could not be downloaded. Try again in a minute.'];
             if (!empty($res['code'])) {
                 $out['code'] = $res['code'];
@@ -720,8 +764,11 @@ class WebMaven_Core_Routes {
             $status = (int) ($res['status_code'] ?? 0);
             return new \WP_REST_Response($out, $status >= 400 ? $status : 502);
         }
-        // A header value must stay one line.
+        // A header value must stay one line, and says the file is a download or shown as a PDF.
         $disposition = preg_replace('/[\r\n]+/', ' ', (string) ($res['disposition'] ?? ''));
+        if (!preg_match('/^(?:attachment|inline)\b/i', $disposition)) {
+            $disposition = '';
+        }
         return ['body' => (string) $res['body'], 'disposition' => $disposition];
     }
 

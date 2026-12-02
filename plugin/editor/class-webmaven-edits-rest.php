@@ -74,17 +74,17 @@ final class WebMaven_Edits_REST {
         register_rest_route(self::NS, '/seo-suggest/(?P<post>\d{1,18})', [
             'methods'             => 'POST',
             'callback'            => [__CLASS__, 'seo_suggest'],
-            'permission_callback' => [__CLASS__, 'permission'],
+            'permission_callback' => [__CLASS__, 'spend_permission'],
         ]);
         register_rest_route(self::NS, '/seo-share-image/(?P<post>\d{1,18})', [
             'methods'             => 'POST',
             'callback'            => [__CLASS__, 'seo_share_image'],
-            'permission_callback' => [__CLASS__, 'permission'],
+            'permission_callback' => [__CLASS__, 'spend_permission'],
         ]);
         register_rest_route(self::NS, '/seo-share-image/site', [
             'methods'             => 'POST',
             'callback'            => [__CLASS__, 'seo_share_image_site'],
-            'permission_callback' => [__CLASS__, 'permission'],
+            'permission_callback' => [__CLASS__, 'spend_permission'],
         ]);
         foreach (['publish', 'discard', 'share', 'undo'] as $action) {
             register_rest_route(self::NS, '/edits/(?P<op>' . self::OP_ID . ')/' . $action, [
@@ -108,6 +108,25 @@ final class WebMaven_Edits_REST {
             return new WP_Error('rest_forbidden', 'Only a site administrator can change the site from the editor.', ['status' => 403]);
         }
         return true;
+    }
+
+    /**
+     * A route that spends the owner's AI time (a search suggestion, a share
+     * picture): an administrator (permission()) who may spend
+     * (webmaven_wp_spend_capability), within the hourly guard, as the proxy
+     * checks its own AI routes.
+     */
+    public static function spend_permission() {
+        $allowed = self::permission();
+        if ($allowed !== true) {
+            return $allowed;
+        }
+        $cap = apply_filters('webmaven_wp_spend_capability', 'manage_options');
+        $cap = is_string($cap) && $cap !== '' ? $cap : 'manage_options';
+        if (!current_user_can($cap)) {
+            return new WP_Error('rest_forbidden', 'Only a site administrator can change the site from the editor.', ['status' => 403]);
+        }
+        return function_exists('webmaven_wp_spend_guard') ? webmaven_wp_spend_guard($cap) : true;
     }
 
     // ── routes ───────────────────────────────────────────────────────────────
@@ -298,7 +317,8 @@ final class WebMaven_Edits_REST {
         $user = wp_get_current_user();
         if ($user && !empty($user->ID)) {
             $roles = is_array($user->roles ?? null) ? $user->roles : [];
-            $client->with_header('X-WPMaven-WP-User', (int) $user->ID . ';' . sanitize_user((string) $user->user_login, true) . ';' . (string) ($roles[0] ?? ''));
+            // The user's id and first role, never their login.
+            $client->with_header('X-WPMaven-WP-User', (int) $user->ID . ';' . (string) ($roles[0] ?? ''));
         }
         $response = $client->make_request('/instances/' . rawurlencode($instance_id) . $path, $method, $body, $query, $timeout);
         return self::answer(is_array($response) ? $response : []);

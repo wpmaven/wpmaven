@@ -22,7 +22,7 @@
  * or a status change.
  *
  * Failures THROW "CODE: sentence" (NO_STORE, NOT_FOUND, VALIDATION).
- * Registered through the filter, so the execute_command bridge cannot reach
+ * Listed in WebMaven_Capabilities, so the execute_command bridge cannot reach
  * these.
  */
 
@@ -33,13 +33,6 @@ if (!defined('ABSPATH')) {
 if (!class_exists('WebMaven_Store_Periods')) {
     require_once dirname(__DIR__) . '/class-webmaven-store-periods.php';
 }
-
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['store_top_products'] = ['WebMaven_Cap_Store_Customers', 'top_products'];
-    $handlers['store_customers_list'] = ['WebMaven_Cap_Store_Customers', 'customers_list'];
-    $handlers['store_customer_read'] = ['WebMaven_Cap_Store_Customers', 'customer_read'];
-    return $handlers;
-});
 
 if (function_exists('add_action')) {
     add_action('woocommerce_new_order', ['WebMaven_Cap_Store_Customers', 'forget']);

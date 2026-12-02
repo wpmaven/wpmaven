@@ -12,7 +12,7 @@ import { siteBrand } from '../../utils/brand';
 
 export const AGENT_ACTIVE_COPY = {
   title: 'WPMaven Agent is active',
-  line: 'Everything WPMaven can do on this site is unlocked. Go back to your WPMaven tab to describe your business: it goes on this site once you choose a plan.',
+  line: 'Go back to your WPMaven tab to describe your business. It goes on this site once you choose a plan.',
   back: 'Back to WPMaven',
 } as const;
 

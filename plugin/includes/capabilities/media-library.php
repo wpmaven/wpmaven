@@ -32,7 +32,7 @@
  * and the same call with the two ids swapped undoes it.
  *
  * Failures THROW "CODE: sentence" (NOT_FOUND, VALIDATION, IN_USE,
- * WRITE_FAILED). Registered through the filter, so the execute_command
+ * WRITE_FAILED). Listed in WebMaven_Capabilities, so the execute_command
  * bridge (webhook_<name>) cannot reach these.
  */
 
@@ -40,16 +40,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['media_list'] = ['WebMaven_Cap_Media_Library', 'media_list'];
-    $handlers['media_usage'] = ['WebMaven_Cap_Media_Library', 'media_usage'];
-    $handlers['media_update'] = ['WebMaven_Cap_Media_Library', 'media_update'];
-    $handlers['media_delete'] = ['WebMaven_Cap_Media_Library', 'media_delete'];
-    $handlers['media_alt_source'] = ['WebMaven_Cap_Media_Library', 'media_alt_source'];
-    $handlers['media_replace_refs'] = ['WebMaven_Cap_Media_Library', 'media_replace_refs'];
-    $handlers['media_alt_set'] = ['WebMaven_Cap_Media_Library', 'media_alt_set'];
-    return $handlers;
-});
+require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
 
 /**
  * A picture placed in a post or page before its library file had a
@@ -121,6 +112,7 @@ final class WebMaven_Cap_Media_Library {
         $items = [];
         foreach ($raw as $i => $item) {
             $id = self::attachment(is_array($item) ? ($item['media_id'] ?? 0) : 0);
+            WebMaven_Remote_Caps::check('edit_post', 'change the description of file ' . $id, $id);
             $alt = is_array($item) && isset($item['alt']) && is_string($item['alt']) ? $item['alt'] : '';
             $alt = trim(preg_replace('/\s+/', ' ', wp_strip_all_tags($alt)));
             if (strlen($alt) > self::ALT_MAX_LENGTH) {
@@ -256,6 +248,7 @@ final class WebMaven_Cap_Media_Library {
 
     public static function media_update($params = [], $step_id = null) {
         $id = self::attachment($params['media_id'] ?? null);
+        WebMaven_Remote_Caps::check('edit_post', 'change this file\'s details', $id);
         $post = get_post($id);
         $changes = [];
         $alt = null;
@@ -284,7 +277,11 @@ final class WebMaven_Cap_Media_Library {
             'caption' => (string) $post->post_excerpt,
         ];
         if ($changes) {
-            $result = wp_update_post(wp_slash(['ID' => $id] + $changes), true);
+            // The title and caption are text; the file's stored description stays as it is.
+            $data = ['ID' => $id] + $changes;
+            $result = WebMaven_Content_Gate::save(function () use ($data) {
+                return wp_update_post(wp_slash($data), true);
+            });
             if (is_wp_error($result) || !$result) {
                 throw self::error('WRITE_FAILED', 'WordPress could not save this file\'s details.');
             }
@@ -299,6 +296,7 @@ final class WebMaven_Cap_Media_Library {
 
     public static function media_delete($params = [], $step_id = null) {
         $id = self::attachment($params['media_id'] ?? null);
+        WebMaven_Remote_Caps::check('delete_post', 'delete this file', $id);
         $uses = WebMaven_Media_Usage::fresh_uses([$id])['uses'][$id] ?? [];
         if ($uses) {
             throw self::error('IN_USE', WebMaven_Media_Usage::in_use_sentence($id, count($uses))); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
@@ -357,6 +355,7 @@ final class WebMaven_Cap_Media_Library {
 
         // Featured images, of pages, posts, products and variations.
         foreach (self::posts_with_meta('_thumbnail_id', (string) $from) as $id) {
+            WebMaven_Remote_Caps::check('edit_post', 'change post ' . (int) $id, (int) $id);
             $type = get_post_type($id);
             if (in_array($type, ['product', 'product_variation'], true) && function_exists('wc_get_product')) {
                 $product = wc_get_product($id);
@@ -364,7 +363,9 @@ final class WebMaven_Cap_Media_Library {
                     continue;
                 }
                 $product->set_image_id($to);
-                $product->save();
+                WebMaven_Content_Gate::save(function () use ($product) {
+                    return $product->save();
+                });
             } else {
                 set_post_thumbnail($id, $to);
             }
@@ -381,14 +382,20 @@ final class WebMaven_Cap_Media_Library {
             if (!in_array($from, $gallery, true)) {
                 continue;
             }
+            WebMaven_Remote_Caps::check('edit_post', 'change product ' . (int) $id, (int) $id);
             $product->set_gallery_image_ids(array_values(array_unique(array_map(function ($g) use ($from, $to) {
                 return $g === $from ? $to : $g;
             }, $gallery))));
-            $product->save();
+            WebMaven_Content_Gate::save(function () use ($product) {
+                return $product->save();
+            });
             $note('product', $id, 'gallery');
         }
 
-        // The site icon, the logo.
+        // The site icon, the logo, the blog cards' images: the site's look.
+        if ((int) get_option('site_icon', 0) === $from || (function_exists('get_theme_mod') && (int) get_theme_mod('custom_logo', 0) === $from)) {
+            WebMaven_Remote_Caps::check('edit_theme_options', 'change the site\'s logo or icon');
+        }
         if ((int) get_option('site_icon', 0) === $from) {
             update_option('site_icon', $to);
             $note('icon', null, 'setting');
@@ -431,6 +438,7 @@ final class WebMaven_Cap_Media_Library {
         if (!$post) {
             return false;
         }
+        WebMaven_Remote_Caps::check('edit_post', 'change post ' . $id, $id);
         $content = WebMaven_Media_Usage::replace_in_text((string) $post->post_content, $from, $to);
         $excerpt = WebMaven_Media_Usage::replace_in_text((string) $post->post_excerpt, $from, $to);
         if ($content === (string) $post->post_content && $excerpt === (string) $post->post_excerpt) {
@@ -443,10 +451,17 @@ final class WebMaven_Cap_Media_Library {
             }
             $product->set_description($content);
             $product->set_short_description($excerpt);
-            $product->save();
+            WebMaven_Content_Gate::save(function () use ($product) {
+                return $product->save();
+            });
             return true;
         }
-        $result = wp_update_post(wp_slash(['ID' => $id, 'post_content' => $content, 'post_excerpt' => $excerpt]), true);
+        // The owner's content with only the file's addresses and ids changed
+        // (WebMaven_Media_Usage::replace_in_text): saved as it is, never
+        // filtered by kses again.
+        $result = WebMaven_Content_Gate::save(function () use ($id, $content, $excerpt) {
+            return wp_update_post(wp_slash(['ID' => $id, 'post_content' => $content, 'post_excerpt' => $excerpt]), true);
+        });
         if (is_wp_error($result) || !$result) {
             throw self::error('WRITE_FAILED', 'WordPress could not save "' . WebMaven_Cap_Store_Catalog::text($post->post_title) . '".'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }

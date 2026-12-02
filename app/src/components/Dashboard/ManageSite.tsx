@@ -10,7 +10,9 @@
  *                           offers to build the business. Saved as the
  *                           business (POST onboarding/keep-site, kept).
  *   2. Your team            who works on the site in the free version, who
- *                           shows you how; WPMaven Agent unlocks the rest.
+ *                           shows you how; on a paid plan the others make
+ *                           changes too, and WPMaven Agent is needed for
+ *                           plugins, themes, updates and security settings.
  *   3. What can be better   "Your team fixes these": the free fixes, ticked
  *                           (GET/POST onboarding/manage-fixes, run at once on
  *                           the owner's press), and with a plan the check's
@@ -78,8 +80,8 @@ export const MANAGE_COPY = {
   coCeo: (name: string) => `I'm your Co-CEO. I keep an eye on ${name}, put the right person on each job, and bring you what matters each week.`,
   works: 'Work on your site',
   shows: 'Show you how',
-  agentTitle: 'Want all of them to work on your site?',
-  agentLine: 'Install WPMaven Agent, our companion plugin, and with a plan every member makes the changes themselves, each one waiting for your yes.',
+  agentTitle: 'The others make changes on a paid plan.',
+  agentLine: 'They change your content and store themselves, and each change waits for your yes. Changes to plugins, themes, updates and security settings also need WPMaven Agent, a separate plugin.',
   betterTitle: (name: string) => `What can be better on ${name}`,
   betterSub: 'From a check of your site just now. Your team fixes what it can; for the rest, it shows you how.',
   teamFixes: 'Your team fixes these',
@@ -93,8 +95,8 @@ export const MANAGE_COPY = {
   nothing: 'Nothing to fix right now.',
   later: 'The ones that need you stay in Waiting for you, in WPMaven, with their steps.',
   /** Agent by the name this site shows (agentName: WPMaven Agent, a brand's own, or the Agent plugin). */
-  quietAgent: (agent: string) => `With ${agent} and a plan, your team does this for you.`,
-  quietPlan: 'With a plan, your team does this for you.',
+  quietAgent: (agent: string) => `Your team does some of these itself, on a site with ${agent} and a paid plan.`,
+  quietPlan: 'Your team does some of these itself, on a paid plan.',
   back: 'Back',
   next: 'Continue',
   notNow: 'Not now',

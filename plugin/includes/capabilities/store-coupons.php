@@ -16,7 +16,7 @@
  * expires is the last day the coupon works, to its end in the site's time
  * zone. Expiring sets the end to now and keeps the coupon and its usage.
  * Failures THROW "CODE: sentence" (NO_STORE, NOT_FOUND, VALIDATION,
- * CODE_TAKEN, WRITE_FAILED). Registered through the filter, so the
+ * CODE_TAKEN, WRITE_FAILED). Listed in WebMaven_Capabilities, so the
  * execute_command bridge cannot reach these.
  */
 
@@ -24,16 +24,11 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
+
 if (!class_exists('WebMaven_Store_Periods')) {
     require_once dirname(__DIR__) . '/class-webmaven-store-periods.php';
 }
-
-add_filter('webmaven_webhook_action_handlers', function ($handlers) {
-    $handlers['store_coupons_list'] = ['WebMaven_Cap_Store_Coupons', 'coupons_list'];
-    $handlers['store_coupon_save'] = ['WebMaven_Cap_Store_Coupons', 'coupon_save'];
-    $handlers['store_coupon_expire'] = ['WebMaven_Cap_Store_Coupons', 'coupon_expire'];
-    return $handlers;
-});
 
 final class WebMaven_Cap_Store_Coupons {
 
@@ -105,6 +100,12 @@ final class WebMaven_Cap_Store_Coupons {
         }
         $code = self::code($p['code'] ?? null);
         $existing = function_exists('wc_get_coupon_id_by_code') ? (int) wc_get_coupon_id_by_code($code) : 0;
+        // What WooCommerce's own coupon screen asks.
+        if ($mode === 'create') {
+            WebMaven_Remote_Caps::check('publish_shop_coupons', 'add a coupon to the store');
+        } elseif ($existing > 0) {
+            WebMaven_Remote_Caps::check('edit_post', 'change the coupon ' . $code, $existing);
+        }
         if ($mode === 'create') {
             if ($existing > 0) {
                 throw self::error('CODE_TAKEN', 'The code "' . $code . '" is already used by another coupon in your store. Choose another code, or change that coupon.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
@@ -186,7 +187,11 @@ final class WebMaven_Cap_Store_Coupons {
             $setter = 'set_' . $key;
             $coupon->$setter($value);
         }
-        $id = (int) $coupon->save();
+        // The code and description are text; a coupon's other stored text
+        // stays as it is when WooCommerce writes it again (WebMaven_Content_Gate).
+        $id = (int) WebMaven_Content_Gate::save(function () use ($coupon) {
+            return $coupon->save();
+        });
         if ($id <= 0) {
             throw self::error('WRITE_FAILED', 'The coupon was not saved. Try again.');
         }
@@ -199,8 +204,9 @@ final class WebMaven_Cap_Store_Coupons {
         self::require_store();
         $p = is_array($params) ? $params : [];
         $coupon = self::by_code($p['code'] ?? null);
+        WebMaven_Remote_Caps::check('edit_post', 'stop the coupon ' . (string) $coupon->get_code(), (int) $coupon->get_id());
         $coupon->set_date_expires(time());
-        if ((int) $coupon->save() <= 0) {
+        if ((int) WebMaven_Content_Gate::save(function () use ($coupon) { return $coupon->save(); }) <= 0) {
             throw self::error('WRITE_FAILED', 'The coupon was not stopped. Try again.');
         }
         return ['coupon' => self::row(new WC_Coupon((int) $coupon->get_id()))];

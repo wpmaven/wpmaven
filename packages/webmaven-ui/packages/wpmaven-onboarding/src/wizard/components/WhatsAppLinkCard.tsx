@@ -313,7 +313,10 @@ export default function WhatsAppLinkCard({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {/* The country never wider than the card: a select is as wide as its
+            longest country unless told otherwise, and on a phone that ran past
+            the card's inner edge (seen with France's list of countries). */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, maxWidth: '100%' }}>
           <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>{WHATSAPP_CARD.country}</span>
           <select
             value={country}
@@ -323,6 +326,11 @@ export default function WhatsAppLinkCard({
               setCountry(e.target.value);
             }}
             style={{
+              boxSizing: 'border-box',
+              width: '100%',
+              maxWidth: '100%',
+              minWidth: 0,
+              textOverflow: 'ellipsis',
               height: 41,
               padding: '0 8px',
               fontSize: 14,
@@ -341,7 +349,7 @@ export default function WhatsAppLinkCard({
             ))}
           </select>
         </div>
-        <div style={{ flex: 1, minWidth: 170 }}>
+        <div style={{ flex: 1, minWidth: 'min(170px, 100%)', maxWidth: '100%' }}>
           <Input
             label={WHATSAPP_CARD.numberLabel}
             value={phone}

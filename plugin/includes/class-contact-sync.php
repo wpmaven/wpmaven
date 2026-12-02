@@ -33,17 +33,15 @@ class WebMaven_Contact_Sync {
      * Register WP cron schedule and event hooks.
      */
     public static function init() {
+        // The schedule is kept at init, as the alert detector keeps its own:
+        // scheduling reads WordPress's list of recurrences, which other
+        // plugins fill with translated names, and translations load from
+        // init only.
+        add_action('init', [__CLASS__, 'sync_schedule']);
         // Only once the owner chose to copy the store's customers for email
         // campaigns (WebMaven_Choices); until then nothing is scheduled or sent.
         if (!WebMaven_Choices::on('contact_sync_enabled')) {
-            if (function_exists('wp_next_scheduled') && wp_next_scheduled(self::CRON_HOOK)) {
-                wp_clear_scheduled_hook(self::CRON_HOOK);
-            }
             return;
-        }
-        // Self-healing schedule, same idiom as the alert detector.
-        if (!wp_next_scheduled(self::CRON_HOOK)) {
-            wp_schedule_event(time(), 'twicedaily', self::CRON_HOOK);
         }
         add_action(self::CRON_HOOK, [__CLASS__, 'run_full_sync']);
 
@@ -59,6 +57,26 @@ class WebMaven_Contact_Sync {
         add_action('delete_user', [__CLASS__, 'on_user_deleted'], 10, 1);
 
         register_deactivation_hook(WEBMAVEN_WP_FILE, [__CLASS__, 'on_deactivate']);
+    }
+
+    /**
+     * init: the full reconcile is scheduled while the owner's choice is on,
+     * and no longer once it is off (a self-healing schedule).
+     */
+    public static function sync_schedule() {
+        if (!function_exists('wp_next_scheduled')) {
+            return;
+        }
+        $next = wp_next_scheduled(self::CRON_HOOK);
+        if (!WebMaven_Choices::on('contact_sync_enabled')) {
+            if ($next) {
+                wp_clear_scheduled_hook(self::CRON_HOOK);
+            }
+            return;
+        }
+        if (!$next) {
+            wp_schedule_event(time(), 'twicedaily', self::CRON_HOOK);
+        }
     }
 
     /**
@@ -102,7 +120,7 @@ class WebMaven_Contact_Sync {
             ];
             self::queue_contact(self::with_order_consent($entry, $order, $signal));
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Contact Sync: on_new_order failed: ' . $e->getMessage());
+            WebMaven_Log::write('contact sync: on_new_order failed: ' . $e->getMessage());
         }
     }
 
@@ -127,7 +145,7 @@ class WebMaven_Contact_Sync {
             }
             self::queue_contact($entry);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Contact Sync: on_customer_registered failed: ' . $e->getMessage());
+            WebMaven_Log::write('contact sync: on_customer_registered failed: ' . $e->getMessage());
         }
     }
 
@@ -155,7 +173,7 @@ class WebMaven_Contact_Sync {
                 'unsubscribedAt' => gmdate('Y-m-d\TH:i:s\Z'),
             ]);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Contact Sync: on_user_deleted failed: ' . $e->getMessage());
+            WebMaven_Log::write('contact sync: on_user_deleted failed: ' . $e->getMessage());
         }
     }
 
@@ -190,7 +208,7 @@ class WebMaven_Contact_Sync {
             if (!class_exists('WebMaven_Marketing_Consent') || WebMaven_Marketing_Consent::order_optin($order) === null) return;
             self::on_new_order($order->get_id());
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Contact Sync: on_order_processed failed: ' . $e->getMessage());
+            WebMaven_Log::write('contact sync: on_order_processed failed: ' . $e->getMessage());
         }
     }
 
@@ -234,7 +252,7 @@ class WebMaven_Contact_Sync {
             self::remove_optout($entry['email']);
             self::queue_contact($entry);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Contact Sync: queue_consented failed: ' . $e->getMessage());
+            WebMaven_Log::write('contact sync: queue_consented failed: ' . $e->getMessage());
         }
     }
 
@@ -290,7 +308,7 @@ class WebMaven_Contact_Sync {
                 ], null, 15);
 
                 if (empty($response['success'])) {
-                    WebMaven_Log::write('WebMaven Contact Sync: incremental flush failed, keeping '
+                    WebMaven_Log::throttled('contacts', 3600, 'contacts could not be sent to WPMaven, '
                         . count($queue) . ' entries queued: ' . ($response['error'] ?? 'unknown error'));
                     break;
                 }
@@ -299,7 +317,7 @@ class WebMaven_Contact_Sync {
                 update_option(self::QUEUE_OPTION, $queue, false);
             }
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Contact Sync: queue flush failed: ' . $e->getMessage());
+            WebMaven_Log::write('contact sync: queue flush failed: ' . $e->getMessage());
         }
     }
 
@@ -330,7 +348,7 @@ class WebMaven_Contact_Sync {
                 ]);
 
                 if (empty($response['success'])) {
-                    WebMaven_Log::write('WebMaven Contact Sync: full sync batch failed: '
+                    WebMaven_Log::write('contact sync: full sync batch failed: '
                         . ($response['error'] ?? 'unknown error'));
                     // Stop rather than hammer a failing API; the next cron
                     // run recomputes and retries the whole snapshot.
@@ -340,7 +358,7 @@ class WebMaven_Contact_Sync {
 
             update_option('webmaven_contact_sync_last_full', gmdate('c'), false);
         } catch (\Throwable $e) {
-            WebMaven_Log::write('WebMaven Contact Sync: full sync failed: ' . $e->getMessage());
+            WebMaven_Log::write('contact sync: full sync failed: ' . $e->getMessage());
         }
     }
 

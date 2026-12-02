@@ -17,11 +17,12 @@
  *           where key is the raw HMAC-SHA256(client secret, "wpmaven-preview-v1")
  *
  * Staged pages are cleaned exactly as a publish cleans them (the same kses
- * allowlist, inline scripts taken out), so a preview never shows what the
- * published page would not. A page with a post_id swaps its content and
- * title; a page without one (a page being added) is served as a page of its
- * own at /<slug>/ or at ?wm_preview_page=<slug>. This edition writes no theme
- * file: a change to theme files answers REQUIRES_AGENT.
+ * allowlist, inline scripts taken out and dropped), so a preview never shows
+ * what the published page would not. A page with a post_id swaps its content
+ * and title; a page without one (a page being added) is served as a page of
+ * its own at /<slug>/ or at ?wm_preview_page=<slug>. This edition writes no
+ * theme file and hands none to another plugin: a change to theme files
+ * answers REQUIRES_AGENT.
  *
  * Every request carrying a token is sent with X-Robots-Tag: noindex, nofollow
  * and Cache-Control: no-store, is never page cached or canonically
@@ -51,17 +52,19 @@
 
 defined('ABSPATH') || exit;
 
+require_once dirname(__DIR__) . '/includes/class-webmaven-language-tag.php';
+require_once dirname(__DIR__) . '/includes/class-webmaven-remote-caps.php';
+
 final class WebMaven_Edit_Preview {
 
     const OPTION_PREFIX = 'wpmaven_preview_';
     const INDEX_OPTION = 'wpmaven_preview_index';
     const CRON_HOOK = 'webmaven_preview_cleanup';
-    const THEME_MARK = '-wmpv-';
     const KEY_CONTEXT = 'wpmaven-preview-v1';
     const ID_PATTERN = '/^[a-z0-9]{8,40}$/';
 
-    /** Longest a staging lives. */
-    const MAX_TTL = 2592000; // 30 days
+    /** Longest a staging lives, and so any preview link to it (a later expiry is cut to this). */
+    const MAX_TTL = 604800; // 7 days
 
     /** What a staging may hold. */
     const MAX_PAGES = 50;
@@ -217,9 +220,10 @@ final class WebMaven_Edit_Preview {
     }
 
     /**
-     * wm_preview_stage: checks the whole change, writes the preview copy of
-     * the theme when files changed, stores the rest (a non-autoloaded
-     * option). Staging the same preview_id again replaces it.
+     * wm_preview_stage: checks the whole change and stores it (a
+     * non-autoloaded option). Staging the same preview_id again replaces it.
+     * A change to theme files answers REQUIRES_AGENT before anything is
+     * stored.
      */
     public static function stage(array $params): array {
         $id = is_string($params['preview_id'] ?? null) ? $params['preview_id'] : '';
@@ -228,9 +232,11 @@ final class WebMaven_Edit_Preview {
         }
         $now = time();
         $expires = $params['expires_at'] ?? null;
-        if (!is_int($expires) || $expires <= $now || $expires > $now + self::MAX_TTL) {
-            throw self::error('VALIDATION', 'expires_at must be a time in the next 30 days.');
+        if (!is_int($expires) || $expires <= $now) {
+            throw self::error('VALIDATION', 'expires_at must be a time to come.');
         }
+        // A preview, and every link to it, lasts 7 days at most.
+        $expires = min($expires, $now + self::MAX_TTL);
         $slug = is_string($params['theme_slug'] ?? null) ? sanitize_text_field($params['theme_slug']) : '';
         $live_stylesheet = (string) get_stylesheet();
         if ($slug === '' || $slug !== $live_stylesheet) {
@@ -242,14 +248,13 @@ final class WebMaven_Edit_Preview {
             throw self::error('NOT_FOUND', 'The theme ' . $slug . ' is not installed on this site.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         $root = rtrim(str_replace('\\', '/', $root), '/');
+        self::refuse_theme_change($params);
         $payload = [
             'preview_id' => $id,
             'expires_at' => $expires,
             'theme_slug' => $slug,
             'theme_root' => $root,
             'staging' => bin2hex(random_bytes(8)),
-            'preview_theme' => null,
-            'preview_template' => null,
             'pages' => self::staged_pages($params['pages'] ?? []),
             'options' => self::staged_options($params['options'] ?? []),
             'menus' => self::staged_menus($params['menus'] ?? []),
@@ -258,34 +263,18 @@ final class WebMaven_Edit_Preview {
             'blocks' => self::staged_blocks($params['blocks'] ?? []),
             'styles' => class_exists('WebMaven_Cap_Blocks') ? WebMaven_Cap_Blocks::staged_styles($params['styles'] ?? null) : null,
             'builder' => self::staged_builder($params['builder'] ?? []),
-            'removed_theme_files' => [],
             'staged_at' => $now,
         ];
-        $theme_change = self::theme_change($params);
-        $payload['removed_theme_files'] = $theme_change ? $theme_change['removed'] : [];
         if (strlen((string) wp_json_encode($payload)) > self::MAX_PAYLOAD_BYTES) {
             throw self::error('VALIDATION', 'The change is too large to preview.');
         }
 
         self::cleanup($now);
 
-        $preview_theme = $theme_change ? $slug . self::THEME_MARK . $id : null;
-        // In the index before its copy exists, so a clean-up running
-        // meanwhile never takes the copy being built for an orphan.
         $index = self::index();
-        $index[$id] = ['expires_at' => $expires, 'theme' => $preview_theme, 'root' => $root];
+        $index[$id] = ['expires_at' => $expires];
         update_option(self::INDEX_OPTION, $index, false);
-
-        if ($preview_theme !== null) {
-            do_action('webmaven_preview_build_theme', $slug, $preview_theme, $theme_change['files'], $theme_change['removed'], $root);
-            $payload['preview_theme'] = $preview_theme;
-            // A standalone theme's copy is its own template; a child theme's
-            // copy keeps the live parent.
-            $live_template = (string) get_template();
-            $payload['preview_template'] = $live_template === $slug ? $preview_theme : $live_template;
-        } else {
-            do_action('webmaven_preview_remove_theme', $slug . self::THEME_MARK . $id, $root);
-        }
+        self::keep_cleanup_scheduled();
 
         update_option(self::OPTION_PREFIX . $id, $payload, false);
         // Read back: a change the database could not take is never answered as staged.
@@ -300,25 +289,19 @@ final class WebMaven_Edit_Preview {
     }
 
     /**
-     * The change's theme files, [files: [path => bytes], removed: [path]], or
-     * null when it has none. This edition writes no theme file: a change that
-     * carries some answers REQUIRES_AGENT, unless another plugin takes it
-     * (webmaven_preview_theme_change).
+     * This edition writes no theme file and previews none: a change that
+     * carries theme files (or removes some) answers REQUIRES_AGENT.
      */
-    private static function theme_change(array $params) {
+    private static function refuse_theme_change(array $params) {
         $files = $params['theme_files'] ?? [];
         $removed = $params['removed_theme_files'] ?? null;
         if ($files === [] && ($removed === null || $removed === [])) {
-            return null;
+            return;
         }
-        $change = apply_filters('webmaven_preview_theme_change', null, $files, $removed);
-        if (!is_array($change) || !isset($change['files'], $change['removed'])) {
-            throw new WebMaven_Requires_Agent('Previewing a change to theme files needs WPMaven Agent: WPMaven from WordPress.org does not change the site\'s code, its plugins or its themes. The owner can install WPMaven Agent from their WPMaven dashboard.');
-        }
-        return ($change['files'] || $change['removed']) ? $change : null;
+        throw new WebMaven_Requires_Agent('Previewing a change to theme files needs WPMaven Agent: WPMaven from WordPress.org does not change the site\'s code, its plugins or its themes. The owner can install WPMaven Agent from their WPMaven dashboard.');
     }
 
-    /** wm_preview_discard: the staging and its theme copy go (also when already gone). */
+    /** wm_preview_discard: the staging goes (also when already gone). */
     public static function discard(array $params): array {
         $id = is_string($params['preview_id'] ?? null) ? $params['preview_id'] : '';
         if (!preg_match(self::ID_PATTERN, $id)) {
@@ -345,20 +328,25 @@ final class WebMaven_Edit_Preview {
             }
             $post_id = null;
             if (isset($page['post_id']) && $page['post_id'] !== null) {
-                $post_id = is_int($page['post_id']) ? $page['post_id'] : (is_string($page['post_id']) && ctype_digit($page['post_id']) ? (int) $page['post_id'] : 0);
+                $post_id = is_int($page['post_id']) ? $page['post_id'] : (is_string($page['post_id']) && preg_match('/^[0-9]+$/D', (string) $page['post_id']) === 1 ? (int) $page['post_id'] : 0);
                 $post = $post_id > 0 ? get_post($post_id) : null;
                 if (!$post || $post->post_type !== 'page' || $post->post_status === 'trash') {
                     throw self::error('NOT_FOUND', 'Page ' . $post_id . ' was not found.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
                 }
+                // A preview shows a change only the publish could make.
+                WebMaven_Remote_Caps::check('edit_post', 'change page ' . $post_id, $post_id);
             }
-            // A page being added in another language (an add-on answers on a site in several languages): staged once per language, at that language's address.
+            // A page being added in another language (an add-on answers on a
+            // site in several languages): staged once per language, at that
+            // language's address. The add-on gets the language tag only, and
+            // its answer counts only as a language tag.
             $lang = '';
             if (isset($page['lang']) && is_string($page['lang']) && $page['lang'] !== '') {
-                $resolved = apply_filters('webmaven_staged_page_language', '', sanitize_text_field($page['lang']));
+                $resolved = apply_filters('webmaven_staged_page_language', '', WebMaven_Language_Tag::clean($page['lang']));
                 if ($resolved === false) {
                     throw self::error('VALIDATION', 'A staged page names a language the site does not have.');
                 }
-                $lang = (string) $resolved;
+                $lang = WebMaven_Language_Tag::clean($resolved);
             }
             $key = $post_id !== null ? 'id:' . $post_id : 'slug:' . $lang . ':' . $slug;
             if (isset($seen[$key])) {
@@ -371,22 +359,20 @@ final class WebMaven_Edit_Preview {
                 $pages[] = ['post_id' => null, 'slug' => $slug, 'title' => sanitize_text_field($page['title']), 'content' => WebMaven_Cap_Blocks::clean($page['content']), 'blocks' => true] + ($lang !== '' ? ['lang' => $lang] : []);
                 continue;
             }
-            // Cleaned as a publish cleans it: the same allowlist, the inline
-            // scripts taken out.
-            list($clean, $scripts) = $commands->sanitize_page_content($page['content']);
+            // Cleaned as a publish cleans it (sanitize_page_content: WordPress's
+            // kses with the designed allowlist, no script), when it is staged,
+            // so a shared preview link never shows anything unclean.
+            list($clean) = $commands->sanitize_page_content($page['content']);
             if ($post_id !== null && class_exists('WebMaven_Designed_Blocks')) {
                 // The owner's blocks between designed sections show in the preview where a publish keeps them.
                 $memory = class_exists('WebMaven_Cap_Edit_Operations') ? WebMaven_Cap_Edit_Operations::owner_anchors($post_id) : [];
                 $clean = WebMaven_Designed_Blocks::merge($clean, (string) get_post($post_id)->post_content, $memory);
             }
-            // The scripts taken out run in the preview only when another plugin
-            // hands them back (webmaven_preview_page_script); this edition runs none.
-            $script = $scripts ? (string) apply_filters('webmaven_preview_page_script', '', $post_id !== null ? $post_id : 0, $scripts) : '';
             $pages[] = [
                 'post_id' => $post_id,
                 'slug' => $slug,
                 'title' => sanitize_text_field($page['title']),
-                'content' => $clean . ($script !== '' ? "\n" . wp_get_inline_script_tag($script) : ''),
+                'content' => $clean,
             ] + ($lang !== '' ? ['lang' => $lang] : []);
         }
         return $pages;
@@ -566,13 +552,24 @@ final class WebMaven_Edit_Preview {
 
     // ── Clean up ────────────────────────────────────────────────────────────
 
+    /**
+     * On init: the hourly clean-up stays scheduled while the site is
+     * connected. A staging schedules it too (stage), and on a site that is
+     * not connected it ends itself once no staging is left (cleanup).
+     */
     public static function schedule_cleanup() {
-        if (function_exists('wp_next_scheduled') && !wp_next_scheduled(self::CRON_HOOK)) {
+        if (class_exists('WebMaven_Alert_Detector') && WebMaven_Alert_Detector::instance_id() !== '') {
+            self::keep_cleanup_scheduled();
+        }
+    }
+
+    private static function keep_cleanup_scheduled() {
+        if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled(self::CRON_HOOK)) {
             wp_schedule_event(time() + 3600, 'hourly', self::CRON_HOOK);
         }
     }
 
-    /** Expired stagings, their theme copies and any copy no staging owns. Answers the ids removed. */
+    /** Expired stagings. Answers the ids removed. */
     public static function cleanup($now = null): array {
         $now = $now === null ? time() : (int) $now;
         $index = self::index();
@@ -583,24 +580,17 @@ final class WebMaven_Edit_Preview {
                 $removed[] = (string) $id;
             }
         }
-        // Theme copies no staging owns, for the plugin that made them.
-        do_action('webmaven_preview_sweep_themes', $now);
+        if (self::index() === [] && !(class_exists('WebMaven_Alert_Detector') && WebMaven_Alert_Detector::instance_id() !== '')
+            && function_exists('wp_next_scheduled') && function_exists('wp_unschedule_hook') && wp_next_scheduled(self::CRON_HOOK)) {
+            wp_unschedule_hook(self::CRON_HOOK);
+        }
         return $removed;
     }
 
     private static function remove(string $id) {
-        $payload = self::payload($id);
-        if ($payload && !empty($payload['preview_theme'])) {
-            do_action('webmaven_preview_remove_theme', (string) $payload['preview_theme'], (string) ($payload['theme_root'] ?? ''));
-            // Settings a theme saved on its copy during a preview, if any.
-            delete_option('theme_mods_' . $payload['preview_theme']);
-        }
         delete_option(self::OPTION_PREFIX . $id);
         $index = self::index();
         if (isset($index[$id])) {
-            if (!empty($index[$id]['theme'])) {
-                do_action('webmaven_preview_remove_theme', (string) $index[$id]['theme'], (string) ($index[$id]['root'] ?? ''));
-            }
             unset($index[$id]);
             update_option(self::INDEX_OPTION, $index, false);
         }
@@ -632,11 +622,6 @@ final class WebMaven_Edit_Preview {
 
         add_filter('the_posts', [__CLASS__, 'swap_posts'], 10, 2);
         add_filter('get_post_metadata', [__CLASS__, 'virtual_meta'], 10, 4);
-
-        // A copy of the theme for this staging is another plugin's to
-        // select (webmaven_preview_overlay): this edition writes no theme
-        // file and loads none.
-        do_action('webmaven_preview_overlay', $payload);
 
         if (!empty($payload['menus'])) {
             add_filter('wp_nav_menu_objects', [__CLASS__, 'menu_objects'], 10, 2);
@@ -693,7 +678,7 @@ final class WebMaven_Edit_Preview {
         $by_id = [];
         $added = [];
         // A page being added in several languages (an add-on answers): the one of the request's language, when it is not the main one.
-        $here = (string) apply_filters('webmaven_request_language', '');
+        $here = WebMaven_Language_Tag::clean(apply_filters('webmaven_request_language', ''));
         foreach ((array) self::$active['pages'] as $i => $page) {
             if (!empty($page['post_id'])) {
                 $by_id[(int) $page['post_id']] = $page;
