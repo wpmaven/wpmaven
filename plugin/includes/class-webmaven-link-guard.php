@@ -19,14 +19,18 @@
  *
  * So a push is accepted when one of these holds:
  *   1. An administrator of this site is signed in on the request: a WP-admin
- *      session (cookie and REST nonce) or an application password.
+ *      session (cookie and REST nonce), or, in the single plugin only, an
+ *      application password. WPMaven from WordPress.org takes no remote
+ *      sign-in: a call signed with an application password is refused here
+ *      and at /link/start (FROM_ADMIN_CODE), so that edition is connected
+ *      from its own admin only.
  *   2. It carries a link token this site gave one of its administrators.
  *      Sign In and Create Account in WP-admin ask for one (POST /link/start)
  *      and put it after the # of the dashboard address (never the query, so
  *      no server or request log sees it); the dashboard sends it to the API
- *      with the site's address, and the API puts it in the push. The
- *      dashboard's connect-with-WordPress flow asks for one with the
- *      application password the administrator approved. A token is 32 random
+ *      with the site's address, and the API puts it in the push. In the
+ *      single plugin, the dashboard's connect-with-WordPress flow asks for
+ *      one with the application password the administrator approved. A token is 32 random
  *      bytes, stored only as a hash, good for an hour, and every token is
  *      dropped once the site is linked or signed out.
  *   3. The site holds credentials and the push is signed with them (the rule
@@ -39,6 +43,7 @@ if (!defined('ABSPATH')) {
 }
 
 require_once __DIR__ . '/class-webmaven-hosting.php';
+require_once __DIR__ . '/class-webmaven-edition.php';
 
 class WebMaven_Link_Guard {
 
@@ -59,6 +64,11 @@ class WebMaven_Link_Guard {
 
     const REFUSAL = 'This site did not ask to be connected to WPMaven. To connect it, open WPMaven in your WordPress admin and choose Sign In.';
 
+    /** The error code of a call signed with an application password, in WPMaven from WordPress.org. */
+    const FROM_ADMIN_CODE = 'webmaven_link_from_admin';
+
+    const FROM_ADMIN = 'WPMaven from WordPress.org connects from your WordPress admin only. Open WPMaven there and choose Sign In.';
+
     /** POST /webmaven_wp/v1/link/start: a token for this administrator's sign-in. */
     public static function register_route() {
         register_rest_route('webmaven_wp/v1', '/link/start', [
@@ -70,7 +80,25 @@ class WebMaven_Link_Guard {
 
     /** Only an administrator may choose which WPMaven account runs the site. */
     public static function can_start() {
-        return is_user_logged_in() && current_user_can('manage_options');
+        if (!is_user_logged_in() || !current_user_can('manage_options')) {
+            return false;
+        }
+        if (self::signed_in_remotely()) {
+            return new \WP_Error(self::FROM_ADMIN_CODE, self::FROM_ADMIN, ['status' => 403]);
+        }
+        return true;
+    }
+
+    /**
+     * Whether this request signed in with an application password, in
+     * WPMaven from WordPress.org: that edition takes no remote sign-in, an
+     * administrator connects the site from its own admin. The single plugin
+     * keeps the dashboard's connect.
+     */
+    public static function signed_in_remotely(): bool {
+        return !WebMaven_Edition::is_full()
+            && function_exists('rest_get_authenticated_app_password')
+            && rest_get_authenticated_app_password() !== null;
     }
 
     public static function handle_start() {
@@ -181,7 +209,7 @@ class WebMaven_Link_Guard {
      * credentials the site holds (WebMaven_Webhook_Handler::verify_api_request).
      */
     public static function authorize($req, $verify_signed) {
-        if (is_user_logged_in() && current_user_can('manage_options')) {
+        if (is_user_logged_in() && current_user_can('manage_options') && !self::signed_in_remotely()) {
             return true;
         }
         if (self::is_valid(self::token_in($req))) {

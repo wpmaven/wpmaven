@@ -645,7 +645,6 @@ class WebMaven_Webhook_Actions {
 
         // Use wp_handle_sideload instead of wp_handle_upload for programmatic uploads
         require_once ABSPATH . 'wp-admin/includes/file.php';
-        require_once ABSPATH . 'wp-admin/includes/media.php';
         require_once ABSPATH . 'wp-admin/includes/image.php';
 
         // WordPress rejects .svg uploads by default (get_allowed_mime_types()
@@ -934,7 +933,10 @@ class WebMaven_Webhook_Actions {
         $core_tags = ['gallery', 'caption', 'embed', 'wp_caption', 'audio', 'video', 'playlist'];
 
         // Build a map: class-file → plugin slug
-        $plugin_dir = WP_PLUGIN_DIR . '/';
+        // Both sides resolved and normalized: the plugins folder may be a
+        // link, and Windows paths use backslashes.
+        $plugins_real = realpath(WP_PLUGIN_DIR);
+        $plugin_dir = trailingslashit(wp_normalize_path($plugins_real !== false ? $plugins_real : WP_PLUGIN_DIR));
         $class_to_slug = [];
 
         $shortcodes = [];
@@ -955,6 +957,10 @@ class WebMaven_Webhook_Actions {
                     $file = null;
                 }
 
+                if ($file) {
+                    $file_real = realpath($file);
+                    $file = wp_normalize_path($file_real !== false ? $file_real : $file);
+                }
                 if ($file && strpos($file, $plugin_dir) === 0) {
                     $relative = substr($file, strlen($plugin_dir));
                     $parts = explode('/', $relative);

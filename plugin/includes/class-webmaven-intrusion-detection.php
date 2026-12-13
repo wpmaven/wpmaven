@@ -207,9 +207,22 @@ class WebMaven_Intrusion_Detection {
      */
     public static function check_core_files($deadline, $now = null) {
         $now = $now === null ? time() : (int) $now;
+        // While WordPress installs a core update the files are half old, half
+        // new: the pass waits for the next run.
+        if (self::core_update_running($now)) return true;
         global $wp_local_package;
-        $version = function_exists('get_bloginfo') ? (string) get_bloginfo('version') : '';
-        $locale = (isset($wp_local_package) && is_string($wp_local_package) && $wp_local_package !== '') ? $wp_local_package : 'en_US';
+        $loaded = function_exists('get_bloginfo') ? (string) get_bloginfo('version') : '';
+        $loaded_locale = (isset($wp_local_package) && is_string($wp_local_package) && $wp_local_package !== '') ? $wp_local_package : '';
+        // The files are checked against the version THEY say, not the one this
+        // request started with (see core_on_disk).
+        $disk = self::core_on_disk();
+        if ($disk !== null) {
+            $version = $disk['version'];
+            $locale = $disk['locale'] !== '' ? $disk['locale'] : ($version === $loaded && $loaded_locale !== '' ? $loaded_locale : 'en_US');
+        } else {
+            $version = $loaded;
+            $locale = $loaded_locale !== '' ? $loaded_locale : 'en_US';
+        }
         if ($version === '') return false;
         $checksums = self::core_checksums($version, $locale);
         if (!$checksums) return false;
@@ -250,6 +263,41 @@ class WebMaven_Intrusion_Detection {
             self::file_event('core_file_missing', $missing, $extra, $now)
         ));
         return !$done;
+    }
+
+    /**
+     * The WordPress version and package locale of the files on disk now, read
+     * from wp-includes/version.php as text (never included: the copy PHP holds
+     * may be the old one). The version in memory, get_bloginfo('version'), is
+     * the one this request started with: a scheduled-task request that has
+     * just installed a core update still holds the old version while the
+     * files are the new one's, and every file then read as changed
+     * (2026-12-09: two sites reported 1,527 changed core files right after
+     * WordPress 7.2 installed itself; their files matched 7.2 exactly).
+     * Null where the file cannot be read: the version in memory stands.
+     */
+    private static function core_on_disk() {
+        $file = ABSPATH . (defined('WPINC') ? WPINC : 'wp-includes') . '/version.php';
+        if (!is_file($file) || !is_readable($file)) return null;
+        $text = @file_get_contents($file, false, null, 0, 65536);
+        if (!is_string($text) || $text === '') return null;
+        if (!preg_match('/^\s*\$wp_version\s*=\s*[\'"]([0-9][0-9A-Za-z.+\-]{0,40})[\'"]\s*;/m', $text, $v)) return null;
+        $locale = preg_match('/^\s*\$wp_local_package\s*=\s*[\'"]([A-Za-z]{2,3}(?:_[A-Za-z0-9]{2,12}){0,2})[\'"]\s*;/m', $text, $l) ? $l[1] : '';
+        return ['version' => $v[1], 'locale' => $locale];
+    }
+
+    /**
+     * Whether WordPress is installing a core update now: its own locks
+     * (WP_Upgrader::create_lock), each an option holding the time it was
+     * taken. A lock older than WordPress keeps it (15 minutes for core, an
+     * hour for the automatic updater) is a leftover and does not count.
+     */
+    private static function core_update_running($now) {
+        foreach (['core_updater.lock' => 15 * 60, 'auto_updater.lock' => HOUR_IN_SECONDS] as $lock => $kept) {
+            $at = (int) get_option($lock, 0);
+            if ($at > 0 && $now >= $at && $now - $at < $kept) return true;
+        }
+        return false;
     }
 
     /** wp-content holds the site's own files, and wp-config.php is the site's own. */

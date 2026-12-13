@@ -20,6 +20,8 @@
  *                    (font_choices: the font families the theme ships in its style
  *                    variations, with their faces, that its active styles do not list)
  *   wm_styles_write  {user_data: {settings?, styles?}, expect_sha256} -> {sha256, created, post_id}
+ *                    (no CSS written: the site's own custom CSS stays as saved, new or
+ *                    changed CSS answers REQUIRES_AGENT; WPMaven Agent writes it)
  *   wm_styles_reset  {expect_sha256} -> {reset: true}
  *   wm_navigation_claim  {part?: 'header', index?: 0} -> {navigation_id, inline, claimed, created_navigation,
  *                        navigation_before, part: {slug, sha256_before, sha256, created}}
@@ -84,6 +86,7 @@ if (!defined('ABSPATH')) {
 }
 
 require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
+require_once dirname(__DIR__) . '/class-webmaven-requires-agent.php';
 
 /**
  * Block markup without a full parse-and-serialize: the top-level blocks'
@@ -941,8 +944,11 @@ final class WebMaven_Cap_Blocks {
             'styles' => is_array($data['styles'] ?? null) ? $data['styles'] : [],
         ];
         self::refuse_markup_in_styles($staged);
-        // Cleaned as the write cleans them, so the preview shows what a publish saves.
-        return self::filtered_styles(self::clean_styles_values($staged));
+        // Cleaned as the write cleans them, so the preview shows what a
+        // publish saves: the site's own custom CSS as saved, and new or
+        // changed CSS refused (REQUIRES_AGENT), as styles_write does.
+        $kept_css = self::kept_custom_css($staged, self::styles_post_or_empty());
+        return self::filtered_styles(self::clean_styles_values($staged), $kept_css);
     }
 
     /**
@@ -1118,14 +1124,15 @@ final class WebMaven_Cap_Blocks {
             throw self::error('VALIDATION', 'user_data holds settings and styles.');
         }
         self::refuse_markup_in_styles($data);
-        // Every text value is CSS or a CSS value (custom CSS among them),
-        // cleaned as a <style> block is (WebMaven_Content_Gate::clean_css);
-        // then everything but the custom CSS goes through WordPress's own
-        // global styles filter (filtered_styles). The save below is made
-        // past that filter only so the cleaned custom CSS stays.
-        $data = self::filtered_styles(self::clean_styles_values($data));
         $post = self::styles_post();
         self::check_sha($params, (string) ($post['post_content'] ?? ''), 'The site\'s styles');
+        // Custom CSS is never written here: the site's own (the owner's
+        // Additional CSS, as WordPress saved it) stays as it is, and a call
+        // that adds or changes CSS answers REQUIRES_AGENT (kept_custom_css).
+        // Every other value is cleaned (clean_styles_values), then goes
+        // through WordPress's own global styles filter (filtered_styles).
+        $kept_css = self::kept_custom_css($data, $post);
+        $data = self::filtered_styles(self::clean_styles_values($data), $kept_css);
         $created = false;
         if (empty($post['ID'])) {
             // Made the way WordPress makes it on the first styles change (with the theme term).
@@ -1147,9 +1154,14 @@ final class WebMaven_Cap_Blocks {
             $json['styles'] = $data['styles'];
         }
         $styles_id = (int) $post['ID'];
-        $saved = WebMaven_Content_Gate::save(function () use ($styles_id, $json) {
+        $write = function () use ($styles_id, $json) {
             return wp_update_post(wp_slash(['ID' => $styles_id, 'post_content' => wp_json_encode($json)]), true);
-        });
+        };
+        // WordPress's filter keeps no custom CSS for an account without
+        // edit_css, so it would delete the site's own: only when there is
+        // such CSS to keep is the save made past it, holding nothing but the
+        // values that filter kept and that CSS exactly as the site held it.
+        $saved = $kept_css ? WebMaven_Content_Gate::save($write) : $write();
         if (is_wp_error($saved) || !$saved) {
             throw self::error('WRITE_FAILED', 'The site\'s styles could not be saved.');
         }
@@ -1161,16 +1173,15 @@ final class WebMaven_Cap_Blocks {
     /**
      * Global styles as WordPress's own filter keeps them for a user without
      * edit_css (WP_Theme_JSON::remove_insecure_properties, which the site
-     * editor's saves and wp_filter_global_styles_post go through), the custom
+     * editor's saves and wp_filter_global_styles_post go through): no custom
      * CSS (the css of the styles, of a block's styles or of a block style
-     * variation) taken out before it and put back after it, cleaned by
-     * clean_css. That custom CSS is the only part of a styles save that does
-     * not go through WordPress's filter.
+     * variation) but $kept_css, the site's own as kept_custom_css found it,
+     * put back as it was saved.
      */
-    private static function filtered_styles(array $data): array {
-        $css = [];
+    private static function filtered_styles(array $data, array $kept_css): array {
+        $asked = [];
         if (isset($data['styles']) && is_array($data['styles'])) {
-            $data['styles'] = self::take_custom_css($data['styles'], ['styles'], $css);
+            $data['styles'] = self::take_custom_css($data['styles'], ['styles'], $asked);
         }
         if (class_exists('WP_Theme_JSON') && method_exists('WP_Theme_JSON', 'remove_insecure_properties')) {
             $json = ['version' => WP_Theme_JSON::LATEST_SCHEMA] + $data;
@@ -1180,16 +1191,8 @@ final class WebMaven_Cap_Blocks {
                 'styles' => is_array($json['styles'] ?? null) ? $json['styles'] : [],
             ];
         }
-        foreach ($css as $item) {
+        foreach ($kept_css as $item) {
             list($path, $value) = $item;
-            $block = $path[1] === 'blocks' ? (string) ($path[2] ?? '') : '';
-            if ($block !== '' && class_exists('WP_Block_Type_Registry') && !WP_Block_Type_Registry::get_instance()->is_registered($block)) {
-                continue;
-            }
-            $value = WebMaven_Content_Gate::clean_css($value);
-            if ($value === '') {
-                continue;
-            }
             $node = &$data;
             foreach (array_slice($path, 0, -1) as $key) {
                 if (!isset($node[$key]) || !is_array($node[$key])) {
@@ -1201,6 +1204,52 @@ final class WebMaven_Cap_Blocks {
             unset($node);
         }
         return $data;
+    }
+
+    /**
+     * The custom CSS this call carries that the site already holds at the
+     * same place, unchanged, as [path, css] (the saved text). An empty css
+     * is no CSS. CSS that is new, or different from the saved one, is not
+     * written by WPMaven from WordPress.org: REQUIRES_AGENT.
+     */
+    private static function kept_custom_css(array $data, array $post): array {
+        $asked = [];
+        if (isset($data['styles']) && is_array($data['styles'])) {
+            self::take_custom_css($data['styles'], ['styles'], $asked);
+        }
+        if (!$asked) {
+            return [];
+        }
+        $saved = [];
+        foreach (self::custom_css(self::saved_styles($post)) as $item) {
+            $saved[implode("\0", $item[0])] = $item[1];
+        }
+        $kept = [];
+        foreach ($asked as $item) {
+            if (trim($item[1]) === '') {
+                continue;
+            }
+            $key = implode("\0", $item[0]);
+            if (!isset($saved[$key]) || $saved[$key] !== $item[1]) {
+                throw new WebMaven_Requires_Agent('Adding or changing custom CSS needs WPMaven Agent: WPMaven from WordPress.org changes the site\'s colours, fonts and spacing, and never writes CSS code.');
+            }
+            $kept[] = [$item[0], $saved[$key]];
+        }
+        return $kept;
+    }
+
+    /** The styles of the site's global styles post ($post as styles_post reads it), decoded. */
+    public static function saved_styles(array $post): array {
+        $content = (string) ($post['post_content'] ?? '');
+        $decoded = $content !== '' ? json_decode($content, true) : null;
+        return is_array($decoded) && is_array($decoded['styles'] ?? null) ? $decoded['styles'] : [];
+    }
+
+    /** Each custom CSS text of $styles (global styles' "styles"), as [path from 'styles', css]. */
+    public static function custom_css(array $styles): array {
+        $found = [];
+        self::take_custom_css($styles, ['styles'], $found);
+        return $found;
     }
 
     /**

@@ -184,11 +184,8 @@ class WebMaven_Webhook_Handler {
 
     /** The REST route's callback: the call, after rest_permission let it through. */
     public function handle_rest($request) {
-        // WordPress's admin functions, which the actions use (media, posts,
-        // menus), load as they do on an admin page.
-        if (defined('ABSPATH') && file_exists(ABSPATH . 'wp-admin/includes/admin.php')) {
-            require_once ABSPATH . 'wp-admin/includes/admin.php';
-        }
+        // No admin file is loaded here: each action loads the one it uses
+        // (file.php, image.php, media.php, plugin.php...) where it uses it.
         list($status, $answer) = $this->process((string) $request->get_body());
         return new \WP_REST_Response($answer, $status);
     }

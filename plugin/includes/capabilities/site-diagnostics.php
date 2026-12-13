@@ -69,6 +69,13 @@ class WebMaven_Cap_Diagnostics {
         return defined($name) ? constant($name) : null;
     }
 
+    /** The server's document root, resolved and normalized, or null when the server does not give one. */
+    private static function document_root() {
+        $root = isset($_SERVER['DOCUMENT_ROOT']) ? sanitize_text_field(wp_unslash($_SERVER['DOCUMENT_ROOT'])) : '';
+        $real = $root !== '' ? realpath($root) : false;
+        return $real !== false ? wp_normalize_path($real) : null;
+    }
+
     /** An ini flag as PHP spells it ("1", "On", "stderr", ...) read as "shown on the page". */
     private static function ini_shows_output($value) {
         $v = strtolower(trim((string) $value));
@@ -114,10 +121,17 @@ class WebMaven_Cap_Diagnostics {
                 $log_path = $debug_log_raw;
             }
         }
-        $web_root = realpath(ABSPATH);
+        // The web root is the server's document root, not WordPress's folder
+        // (WordPress may sit below it, or above it with only its public
+        // folder served). When the server does not say (WP-CLI, some hosts),
+        // whether the log is in it is unknown: null.
+        $web_root = self::document_root();
         $log_dir = $log_path !== null ? realpath(dirname($log_path)) : false;
-        $log_in_web_root = $log_path !== null && $web_root !== false && $log_dir !== false
-            && strpos($log_dir . DIRECTORY_SEPARATOR, rtrim($web_root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR) === 0;
+        $log_in_web_root = false;
+        if ($log_path !== null) {
+            $log_in_web_root = ($web_root === null || $log_dir === false) ? null
+                : strpos(trailingslashit(wp_normalize_path($log_dir)), trailingslashit($web_root)) === 0;
+        }
         $log_exists = $log_path !== null && @file_exists($log_path);
 
         $home = (string) get_option('home');

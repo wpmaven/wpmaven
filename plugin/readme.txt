@@ -2,9 +2,9 @@
 Contributors: yotako
 Tags: ai, woocommerce, seo, website builder, assistant
 Requires at least: 6.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.13.1
+Stable tag: 1.13.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -50,7 +50,7 @@ This plugin connects to the services below. It sends nothing to WPMaven before y
 The service behind the plugin's screens and the AI team.
 
 * When you connect: you sign in on the WPMaven dashboard, and the link carries your site's address and name. WPMaven then gives the site its own keys, which it exchanges for a token.
-* When you connect from the WPMaven dashboard instead ("Connect a site"): WordPress's own "Authorize application" screen asks you to approve an application password named "WPMaven Dashboard" for your WordPress user. That password has your user's abilities, so WPMaven uses it only to set up the connection, right away, in at most eight requests to your site: it reads the site's name, lists the installed plugins to find WPMaven and, if it is not active, activates it, once, as part of the connect you approved, asks this plugin for a one-time link code (which also creates WPMaven's own account), then deletes the password. WPMaven never stores it. If it could not be deleted, the dashboard tells you how to revoke it, and this plugin deletes it at its hourly clean-up once it is an hour old.
+* This plugin is connected from your WordPress admin only (WPMaven, then Sign In). If you start from the WPMaven dashboard's "Connect a site" instead, WordPress's own "Authorize application" screen asks you to approve an application password named "WPMaven Dashboard"; WPMaven uses it only to read the site's name and list its plugins, finds this plugin, stops without changing anything, tells you to sign in from your WordPress admin, and deletes the password. This plugin refuses any connection made with an application password. WPMaven never stores the password. If it could not be deleted, the dashboard tells you how to revoke it, and this plugin deletes it at its hourly clean-up once it is an hour old.
 * On a schedule, while you are connected:
     * every 5 minutes, that the site answers: its name, its WordPress, PHP and plugin versions, and which edition of this plugin it runs (with the actions that edition leaves out);
     * every 15 minutes, a check for your alerts: the names of plugins with an update waiting, of inactive plugins and of plugins just activated, the active theme's name and version and whether it changed, how many administrators were added (with each one's user id and a hash of their login, never the login itself), the title and age of your latest post, the WordPress and PHP versions, the days left on the site's security certificate, the home page's load time, the number of comments waiting, the free disk space, whether error messages show on pages, and how many new form messages arrived (never their content);
@@ -61,7 +61,7 @@ The service behind the plugin's screens and the AI team.
 * Social channels: Your team's Connect tab and Settings list the channels connected to your WPMaven account (such as YouTube, TikTok, Facebook or Instagram), with their names and status, read from WPMaven. You connect a channel on the WPMaven dashboard, never in WordPress, and WPMaven's service, not your site, talks to it. For a YouTube channel, YouTube's terms (https://www.youtube.com/t/terms) and Google's privacy policy (https://policies.google.com/privacy) apply.
 * When you answer a form message and your site has no mail plugin of its own: the visitor's email address, your reply, your business email and your site's name, so WPMaven sends the reply.
 * With WPMaven Payments: the order's number and key when a customer pays, and its refunds and cancellations, so WPMaven can take and return the payment.
-* Printed products: products WPMaven adds to your store that it prints and ships when someone buys them. A customer pays for them with WPMaven Payments only. On your site the plugin keeps four rules for them: a price set below what printing, shipping and the payment fee cost goes back to its previous price, their colours and sizes stay the ones WPMaven prints (you can hide one), an order with printed items turns Completed when they ship, and a coupon never takes a printed item below that cost. When a customer pays for printed items, WPMaven sends them with the customer's shipping name, address, phone and email to WPMaven's printing partner, which prints and ships them: first to price the order, then, once it is paid, to place it. The partner receives these details as WPMaven's sub-processor, under WPMaven's privacy policy (https://wpmaven.ai/privacy-policy).
+* Printed products: products WPMaven adds to your store that it prints and ships when someone buys them. A customer pays for them with WPMaven Payments only. On your site the plugin keeps four rules for them: a price set below what printing, shipping and the payment fee cost goes back to its previous price, their colours and sizes stay the ones WPMaven prints (you can hide one), an order with printed items turns Completed when they ship, and a coupon never takes a printed item below that cost. When a customer pays for printed items, WPMaven sends them with the customer's shipping name, address, phone and email to WPMaven's printing partner, which prints and ships them: first to price the order, then, once it is paid, to place it. The partner receives these details as WPMaven's sub-processor, under WPMaven's privacy policy (https://wpmaven.ai/privacy-policy.html).
 * Only if you turn them on:
     * visitor statistics, sent by your visitors' browsers to api.wpmaven.ai/api/analytics/collect: the page's address with its query, its title, the page they came from, the screen width, campaign tags (utm_), the links they click inside and outside the site and the files they download, what they search the site for, the page's speed (Web Vitals), the products they view and add to the cart, their order (number, total, currency), the forms they send (which form), and how long they stay and how far they scroll. No cookies: one browser storage entry per order (webmaven_order_ and the order number), so a refreshed thank-you page does not count the order twice. Visitors who ask not to be tracked (Do Not Track or Global Privacy Control) send nothing. Like any request from a browser, each one also carries the visitor's IP address and browser (user agent). WPMaven turns them into the country, region and city, the kind of device, the browser and the system, and a visitor code that changes every day, to count unique visitors. The IP address itself is not kept with the statistics.
     * a copy of your store's customers for email campaigns, twice a day and when an order or a customer account is made: each customer's email and name, and whether they said yes to your emails (when, and where: the order number, or the form and its page) or unsubscribed. Until you turn this on, the checkout and your forms show no box asking for that yes.
@@ -167,6 +167,23 @@ WPMaven Agent is a separate plugin from wpmaven.ai for hosted and paid sites. It
 7. Two ways to start: build a new business, or manage the site you have.
 
 == Changelog ==
+
+= 1.13.5 =
+* WPMaven from WordPress.org connects only from your WordPress admin (WPMaven, then Sign In). A connection made with an application password is refused.
+* Custom CSS is never written: the site's own CSS stays as it is, and adding or changing CSS needs WPMaven Agent.
+* WordPress's admin files load only where an action uses them, and more PHP time is asked only for the setup wizard's slow steps.
+* The debug log check reads the server's own web root, and says when it cannot tell.
+* Tested up to WordPress 7.2.
+
+= 1.13.4 =
+* When card payments are set up, the owner gets one email in plain words. Three could arrive at once, and they read like a warning.
+
+= 1.13.3 =
+* The daily security check no longer reports WordPress's own files as changed right after WordPress updates itself.
+
+= 1.13.2 =
+* A new site's Privacy Policy page gets its text when WPMaven publishes the site.
+* On a site hosted by WPMaven, the setup wizard has a "Talk to a person" link, with the hours real people answer.
 
 = 1.13.1 =
 * The zip built from the plugin's public source is the same as the one WPMaven checks: the approvals screen gets everything it uses, and the bundled Markdown and HTML cleaning libraries match.

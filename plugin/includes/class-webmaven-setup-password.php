@@ -5,10 +5,11 @@
  * Connecting a site from the WPMaven dashboard ("Connect a site") sends the
  * administrator to WordPress's own "Authorize application" screen, which
  * makes an application password named "WPMaven Dashboard" (app_id APP_ID)
- * for them. WPMaven's service uses it once, to set up the connection: it
- * reads the site's name, activates this plugin when it is not active, asks
- * /link/start for a link token (WebMaven_Link_Guard), then deletes the
- * password itself. A password that delete missed (the site did not answer,
+ * for them. On a site running this plugin (WPMaven from WordPress.org), the
+ * service only reads the site's name and its list of plugins with it, finds
+ * this plugin, stops (this edition is connected from its own admin: Sign In;
+ * /link/start refuses an application password, WebMaven_Link_Guard), and
+ * deletes the password. A password that delete missed (the site did not answer,
  * the connect stopped half way, or an older connect that never deleted its
  * own) stays behind, so this plugin deletes every application password with
  * that app_id once it is an hour old, from WP-Cron every hour. It never makes one,

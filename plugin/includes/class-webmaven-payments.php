@@ -214,6 +214,10 @@ final class WebMaven_Payments {
      * until they dismiss it (account_change_notice).
      */
     public static function record_turned_off(string $previous): void {
+        // Turned on again later, even with the same account, is told again.
+        if ($previous !== '') {
+            delete_option(self::notice_claim_option($previous));
+        }
         update_option(self::OPTION_ACCOUNT_CHANGE, ['account' => '', 'previous' => $previous, 'at' => time(), 'emailed' => false, 'off' => true], false);
     }
 
@@ -242,16 +246,53 @@ final class WebMaven_Payments {
         if ($account === '' || $account === $previous) {
             return;
         }
+        // Several requests can apply the same account at the same moment
+        // (WPMaven once sent one per Stripe event, Dec 11, 2026): each read
+        // the options before the others had written, so each saw a change
+        // and the owner got three emails. Only the request that claims the
+        // account records the change and writes to the owner.
+        if (!self::claim_account_notice($account, $previous)) {
+            return;
+        }
         $change = ['account' => $account, 'previous' => $previous, 'at' => time(), 'emailed' => false];
         update_option(self::OPTION_ACCOUNT_CHANGE, $change, false);
         $to = (string) get_option('admin_email', '');
         if ($to !== '' && is_email($to)) {
-            $sent = wp_mail($to, self::account_change_subject(), self::account_change_sentence($change, false) . "\n\n" . self::account_change_advice());
+            $sent = wp_mail($to, self::account_change_subject($change), self::account_change_sentence($change, false) . "\n\n" . self::account_change_advice($change));
             if ($sent) {
                 $change['emailed'] = true;
                 update_option(self::OPTION_ACCOUNT_CHANGE, $change, false);
             }
         }
+    }
+
+    /** Option name prefix: the notice about one account was claimed by a request (its value is the time). */
+    const NOTICE_CLAIM_PREFIX = 'webmaven_payments_notice_claim_';
+
+    /** The option that marks the notice about $account as taken. */
+    public static function notice_claim_option(string $account): string {
+        return self::NOTICE_CLAIM_PREFIX . substr(md5($account), 0, 16);
+    }
+
+    /**
+     * True for the one request that tells the owner about $account.
+     * add_option creates the option only when it does not exist yet, so of
+     * several requests at once a single one gets true. The claim of the
+     * account before is dropped: going back to it later is a change again.
+     */
+    private static function claim_account_notice(string $account, string $previous): bool {
+        if (!add_option(self::notice_claim_option($account), time(), '', false)) {
+            return false;
+        }
+        if ($previous !== '') {
+            delete_option(self::notice_claim_option($previous));
+        }
+        return true;
+    }
+
+    /** Card payments are on for the first time: there was no account before. */
+    private static function first_account(array $change): bool {
+        return empty($change['off']) && (string) ($change['previous'] ?? '') === '';
     }
 
     /** The last four characters of an account id. */
@@ -260,9 +301,14 @@ final class WebMaven_Payments {
     }
 
     /** The subject of the email. */
-    public static function account_change_subject(): string {
+    public static function account_change_subject(array $change = []): string {
+        $site = wp_specialchars_decode((string) get_bloginfo('name'), ENT_QUOTES);
+        if ($change && self::first_account($change)) {
+            /* translators: %s: the site's name. */
+            return sprintf(__('%s: you can now take card payments', 'wpmaven-ai'), $site);
+        }
         /* translators: %s: the site's name. */
-        return sprintf(__('%s: card payments now go to another Stripe account', 'wpmaven-ai'), wp_specialchars_decode((string) get_bloginfo('name'), ENT_QUOTES));
+        return sprintf(__('%s: card payments now go to another Stripe account', 'wpmaven-ai'), $site);
     }
 
     /** "Card payments now go to the Stripe account ending in 1234, set by WPMaven on <date>." (and the one before). */
@@ -272,6 +318,12 @@ final class WebMaven_Payments {
             /* translators: %s: a date. */
             $off = sprintf(__('Card payments were turned off by WPMaven on %s.', 'wpmaven-ai'), $date);
             return $html ? esc_html($off) : $off;
+        }
+        // The owner has just set up payments: plain words, no account id.
+        if (self::first_account($change)) {
+            /* translators: %s: a date. */
+            $first = sprintf(__('You can now take card payments (set up with WPMaven on %s). Customers pay by card at checkout, and the money is paid out to your bank account.', 'wpmaven-ai'), $date);
+            return $html ? esc_html($first) : $first;
         }
         /* translators: 1: the last four characters of a Stripe account id, 2: a date. */
         $text = sprintf(__('Card payments now go to the Stripe account ending in %1$s, set by WPMaven on %2$s.', 'wpmaven-ai'), self::account_tail((string) ($change['account'] ?? '')), $date);
@@ -284,7 +336,10 @@ final class WebMaven_Payments {
     }
 
     /** What to do when the owner did not ask for it. */
-    public static function account_change_advice(): string {
+    public static function account_change_advice(array $change = []): string {
+        if ($change && self::first_account($change)) {
+            return __('If you did not set up payments yourself, turn off "Card or wallet" under WooCommerce, Settings, Payments, and contact WPMaven support.', 'wpmaven-ai');
+        }
         return __('If you did not ask for this change, turn off "Card or wallet" under WooCommerce, Settings, Payments, and contact WPMaven support.', 'wpmaven-ai');
     }
 
@@ -311,8 +366,8 @@ final class WebMaven_Payments {
             return;
         }
         $dismiss = wp_nonce_url(admin_url('admin-post.php?action=' . self::DISMISS_ACTION), self::DISMISS_ACTION);
-        $advice = empty($change['off']) ? ' ' . self::account_change_advice() : '';
-        echo '<div class="notice notice-warning"><p>' . esc_html(self::account_change_sentence($change, false) . $advice) . '</p><p><a href="' . esc_url($dismiss) . '">' . esc_html__('Dismiss', 'wpmaven-ai') . '</a></p></div>';
+        $advice = empty($change['off']) ? ' ' . self::account_change_advice($change) : '';
+        echo '<div class="notice ' . (self::first_account($change) ? 'notice-success' : 'notice-warning') . '"><p>' . esc_html(self::account_change_sentence($change, false) . $advice) . '</p><p><a href="' . esc_url($dismiss) . '">' . esc_html__('Dismiss', 'wpmaven-ai') . '</a></p></div>';
     }
 
     /** admin-post: the administrator dismisses the notice of this change. */

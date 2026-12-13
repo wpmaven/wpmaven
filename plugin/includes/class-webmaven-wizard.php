@@ -83,6 +83,25 @@ final class WebMaven_Wizard {
         ['GET', '#^store-currencies$#'],
     ];
 
+    /**
+     * The calls that wait on a model, a site audit or a publish, and may take
+     * longer than a host's usual 30 s: only these get more PHP time
+     * (extend_time_limit). Every other call keeps the host's own limit.
+     */
+    const SLOW_ROUTES = [
+        '#^onboarding/analyze$#',
+        '#^onboarding/design-concepts$#',
+        '#^onboarding/business-plan/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/store-catalog/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/operate-preview/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/site-check/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/site-description/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/site-brief/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/design-restore/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/publish/[A-Za-z0-9_-]{1,64}$#',
+        '#^onboarding/publish/[A-Za-z0-9_-]{1,64}/keep-as-is$#',
+    ];
+
     /** Seconds one call may take (every JSON step of the wizard answers well within it). */
     const TIMEOUT = 120;
     /** PHP's time limit for one call, where the host lets the plugin change it. */
@@ -171,7 +190,9 @@ final class WebMaven_Wizard {
         }
         $query = self::query((array) $request->get_query_params(), $route['query']);
 
-        self::extend_time_limit();
+        if (self::is_slow($method, $path)) {
+            self::extend_time_limit();
+        }
         // No payload logging: the bodies carry the owner's business.
         $response = $client->make_request('/' . $path, $method, $body, $query ?: null, self::TIMEOUT, 0, false);
         return self::pass_through($response, $client);
@@ -215,12 +236,25 @@ final class WebMaven_Wizard {
         return is_string($own) && $own !== '' && hash_equals($own, (string) $id);
     }
 
+    /** Whether this call is one of SLOW_ROUTES (all of them are POSTs). */
+    public static function is_slow($method, $path): bool {
+        if ($method !== 'POST' || !is_string($path)) {
+            return false;
+        }
+        foreach (self::SLOW_ROUTES as $pattern) {
+            if (preg_match($pattern, $path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Room for a slow call where the host allows it (an unlimited script keeps its limit). */
     private static function extend_time_limit() {
         if ((int) ini_get('max_execution_time') === 0 || !function_exists('set_time_limit')) {
             return;
         }
-        @set_time_limit(self::TIME_LIMIT); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- one wizard call to the API may take up to TIMEOUT (120 s), longer than PHP's default limit; raised only where the host allows it
+        @set_time_limit(self::TIME_LIMIT); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- only for SLOW_ROUTES: one such call to the API may take up to TIMEOUT (120 s), longer than PHP's default limit; raised only where the host allows it
     }
 
     /** The API's status and JSON body, as they came. */

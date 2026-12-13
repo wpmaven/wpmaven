@@ -122,6 +122,27 @@ final class WebMaven_Remote_Caps {
         throw new Exception(self::NOT_ALLOWED . ': WPMaven\'s account may not ' . $what . ' on this site (WordPress asks for the ' . $cap . ' capability, which its role does not have).'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
     }
 
+    /**
+     * The words of the privacy policy page are a page's content.
+     *
+     * WordPress asks for manage_privacy_options (manage_options on one site)
+     * on top of the page capabilities to edit the page its privacy setting
+     * names (wp_page_for_privacy_policy), and a fresh WordPress names its own
+     * "Privacy Policy" draft there. With manage_options dropped, the page a
+     * publish writes at that address was refused on every new site
+     * (production, 2026-12-08: "WPMaven's account may not change post 3 on
+     * this site", and the owner read "Privacy Policy did not reach your
+     * site"). Editing that one page asks for the page capabilities only.
+     * Which page the setting names, deleting that page and every other
+     * setting stay refused.
+     */
+    private static function is_privacy_page($id): bool {
+        if (!is_scalar($id) || (int) $id <= 0 || !function_exists('get_option')) {
+            return false;
+        }
+        return (int) get_option('wp_page_for_privacy_policy', 0) === (int) $id;
+    }
+
     /** map_meta_cap: a dropped capability, asked or needed, is do_not_allow. */
     public static function filter_map_meta_cap($caps, $cap = '', $user_id = 0, $args = []) {
         if (!self::$active) {
@@ -129,6 +150,20 @@ final class WebMaven_Remote_Caps {
         }
         if (self::is_dropped($cap)) {
             return ['do_not_allow'];
+        }
+        // WordPress maps manage_privacy_options inside its own check of the
+        // privacy page: answered by name here (never held, user_has_cap drops
+        // manage_options), so the page's check below can tell it apart.
+        if ($cap === 'manage_privacy_options' && array_values((array) $caps) === ['manage_options']) {
+            return $caps;
+        }
+        if (($cap === 'edit_post' || $cap === 'edit_page') && self::is_privacy_page(((array) $args)[0] ?? 0)) {
+            $at = array_search('manage_options', (array) $caps, true);
+            if ($at !== false) {
+                $caps = (array) $caps;
+                unset($caps[$at]);
+                $caps = array_values($caps);
+            }
         }
         foreach ((array) $caps as $needed) {
             if (self::is_dropped($needed)) {

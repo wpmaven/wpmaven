@@ -495,7 +495,6 @@ class WebMaven_Alert_Detector {
     private function check_theme_update() {
         if (!function_exists('get_theme_updates')) {
             require_once ABSPATH . 'wp-admin/includes/update.php';
-            require_once ABSPATH . 'wp-admin/includes/theme.php';
         }
         $updates = get_theme_updates();
         if (empty($updates)) return null;

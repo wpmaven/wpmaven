@@ -3,7 +3,7 @@
  * Plugin Name:       WPMaven - AI Business Creator and Manager
  * Plugin URI:        https://wpmaven.ai
  * Description:       An AI team for your WordPress site: your store, content, search visibility and messages in one place, and a new site built for you if you want one.
- * Version:           1.13.1
+ * Version:           1.13.5
  * Requires at least: 6.6
  * Requires PHP:      8.0
  * Author:            WPMaven
