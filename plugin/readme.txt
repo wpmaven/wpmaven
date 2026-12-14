@@ -4,7 +4,7 @@ Tags: ai, woocommerce, seo, website builder, assistant
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.13.5
+Stable tag: 1.13.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,6 +167,9 @@ WPMaven Agent is a separate plugin from wpmaven.ai for hosted and paid sites. It
 7. Two ways to start: build a new business, or manage the site you have.
 
 == Changelog ==
+
+= 1.13.6 =
+* Security: DOMPurify, which cleans the HTML shown in WPMaven's screens and in the editor, is updated to 3.5.1.
 
 = 1.13.5 =
 * WPMaven from WordPress.org connects only from your WordPress admin (WPMaven, then Sign In). A connection made with an application password is refused.

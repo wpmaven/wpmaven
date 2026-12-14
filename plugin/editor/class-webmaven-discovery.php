@@ -28,7 +28,7 @@ class WebMaven_Discovery {
 	/**
 	 * DOMPurify version of editor/assets/vendor/purify.min.js.
 	 */
-	public const PURIFY_VERSION = '3.4.18';
+	public const PURIFY_VERSION = '3.5.1';
 
 	/**
 	 * Stack frames for hierarchical UID generation. A block frame:
