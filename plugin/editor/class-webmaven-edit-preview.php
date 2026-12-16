@@ -362,7 +362,12 @@ final class WebMaven_Edit_Preview {
             // Cleaned as a publish cleans it (sanitize_page_content: WordPress's
             // kses with the designed allowlist, no script), when it is staged,
             // so a shared preview link never shows anything unclean.
-            list($clean) = $commands->sanitize_page_content($page['content']);
+            // The page's own <style> blocks show unchanged; in WPMaven from
+            // WordPress.org any other one refuses the preview, as it would the publish.
+            $stored = $post_id !== null ? get_post($post_id) : null;
+            list($clean) = WebMaven_Content_Gate::keeping_styles_of($stored ? (string) $stored->post_content : '', function () use ($commands, $page) {
+                return $commands->sanitize_page_content($page['content']);
+            });
             if ($post_id !== null && class_exists('WebMaven_Designed_Blocks')) {
                 // The owner's blocks between designed sections show in the preview where a publish keeps them.
                 $memory = class_exists('WebMaven_Cap_Edit_Operations') ? WebMaven_Cap_Edit_Operations::owner_anchors($post_id) : [];

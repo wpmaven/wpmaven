@@ -70,6 +70,7 @@ if (!defined('ABSPATH')) {
 }
 
 require_once dirname(__DIR__) . '/class-webmaven-content-gate.php';
+require_once dirname(__DIR__) . '/class-webmaven-remote-caps.php';
 
 require_once dirname(__DIR__) . '/class-webmaven-log.php';
 require_once dirname(__DIR__) . '/class-webmaven-visitor-words.php';
@@ -211,8 +212,13 @@ final class WebMaven_Cap_Store_Currency {
         if (!self::woocommerce_active()) {
             return self::fail('Nothing was changed: WooCommerce is not active on this site.', 'woocommerce_inactive');
         }
-        // The store's currency is one of its settings: WooCommerce's settings screen asks manage_woocommerce.
+        // The store's currency is one of its settings: WooCommerce's settings
+        // screen asks manage_woocommerce. WPMaven from WordPress.org's account
+        // never holds it: REQUIRES_AGENT there (check_store_settings).
         if (function_exists('current_user_can') && !current_user_can('manage_woocommerce')) {
+            if (!WebMaven_Edition::is_full()) {
+                WebMaven_Remote_Caps::check_store_settings('change the store\'s currency');
+            }
             return self::fail('Nothing was changed: WPMaven\'s account may not change the store\'s currency on this site (WooCommerce asks for the manage_woocommerce capability, which its role does not have).', WebMaven_Remote_Caps::NOT_ALLOWED);
         }
         $params = is_array($params) ? $params : [];

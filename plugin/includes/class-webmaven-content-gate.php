@@ -16,9 +16,14 @@
  *     filters block attributes, through WordPress's pre_kses filter), which
  *     keeps layout tags, SVG and form markup and never a script, an event
  *     attribute or a javascript: address; <style> blocks are taken out
- *     before it, cleaned by clean_css() (which leaves nothing in them that
- *     could start markup, no @import and no outside address) and put back
- *     after it behind placeholders with a random mark; an <iframe> stays
+ *     before it and put back after it behind placeholders with a random
+ *     mark. In WPMaven from WordPress.org a call never writes CSS: a
+ *     <style> block stays only when it is, byte for byte, one the post
+ *     being written already holds (keeping_styles_of), and is put back
+ *     exactly as it was; any other block (new, or changed) refuses the
+ *     whole write with REQUIRES_AGENT, nothing saved. In the single plugin
+ *     a block is cleaned by clean_css() (which leaves nothing in it that
+ *     could start markup, no @import and no outside address); an <iframe> stays
  *     only with an https address on a short list of embed hosts, sandboxed
  *     (take_iframes());
  *   - WordPress's save-time kses filters are lifted only around the plugin's
@@ -38,6 +43,8 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+
+require_once __DIR__ . '/class-webmaven-edition.php';
 
 // The capability check every writing handler runs (WebMaven_Remote_Caps::check).
 if (!class_exists('WebMaven_Remote_Caps')) {
@@ -78,6 +85,20 @@ final class WebMaven_Content_Gate {
 
     /** What a <style> element keeps. */
     const STYLE_ATTRIBUTES = ['id', 'class', 'media'];
+
+    /** A <style> element, as take_styles and style_elements read one. */
+    const STYLE_ELEMENT = '/<style([^>]*)>(.*?)<\/style>/si';
+
+    /** The answer to a write that adds or changes a <style> block, in WPMaven from WordPress.org. */
+    const STYLE_REFUSAL = 'Adding or changing CSS on a page needs WPMaven Agent: WPMaven from WordPress.org writes the page\'s text, images and layout, and never writes CSS code.';
+
+    /**
+     * @var string[] WPMaven from WordPress.org: the <style> elements the
+     * write running now may carry, each exactly as the post it writes holds
+     * it (keeping_styles_of). Empty otherwise: every <style> block is then
+     * new CSS.
+     */
+    private static $kept_styles = [];
 
     /** @var int How deep save() calls run inside each other. */
     private static $depth = 0;
@@ -482,22 +503,76 @@ final class WebMaven_Content_Gate {
 
     /**
      * Takes the <style> blocks out of $html, each replaced by a placeholder:
-     * [html, placeholder => clean <style> element]. A block keeps its CSS
-     * (clean_css) and only its id, class and media attributes. Each
-     * placeholder carries a random mark, so a text the call wrote can never
-     * name one.
+     * [html, placeholder => <style> element]. Each placeholder carries a
+     * random mark, so a text the call wrote can never name one.
+     *
+     * In WPMaven from WordPress.org a block is kept only when it is exactly
+     * one the post being written already holds (keeping_styles_of), and it is
+     * put back unchanged; any other block throws WebMaven_Requires_Agent
+     * (STYLE_REFUSAL) and nothing is written. In the single plugin a block
+     * keeps its CSS (clean_css) and only its id, class and media attributes.
+     *
+     * @throws WebMaven_Requires_Agent A new or changed <style> block, in WPMaven from WordPress.org.
      */
     public static function take_styles(string $html, string $mark = 'WM_STYLE_'): array {
         $styles = [];
+        $new_css = false;
+        $writes_no_css = !WebMaven_Edition::is_full();
         $mark .= self::placeholder_mark();
-        $out = preg_replace_callback('/<style([^>]*)>(.*?)<\/style>/si', function ($m) use (&$styles, $mark) {
+        $out = preg_replace_callback(self::STYLE_ELEMENT, function ($m) use (&$styles, &$new_css, $mark, $writes_no_css) {
             $key = '<!--' . $mark . count($styles) . '-->';
-            $styles[$key] = '<style' . self::kept_attributes($m[1], self::STYLE_ATTRIBUTES) . '>' . self::clean_css($m[2]) . '</style>';
+            if ($writes_no_css) {
+                if (!in_array($m[0], self::$kept_styles, true)) {
+                    $new_css = true;
+                }
+                $styles[$key] = $m[0];
+                return $key;
+            }
+            $styles[$key] = self::clean_style_element($m[1], $m[2]);
             return $key;
         }, $html);
+        if ($new_css) {
+            throw new WebMaven_Requires_Agent(self::STYLE_REFUSAL); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- a constant sentence, answered as JSON.
+        }
         // A text the pattern engine gives up on stays as it was: kses then
         // reads its <style> blocks as text, never as styles.
         return $out === null ? [$html, []] : [$out, $styles];
+    }
+
+    /**
+     * A <style> element made from its attributes and its CSS as written: the
+     * CSS cleaned (clean_css), only the id, class and media attributes kept.
+     */
+    public static function clean_style_element(string $attributes, string $css): string {
+        return '<style' . self::kept_attributes($attributes, self::STYLE_ATTRIBUTES) . '>' . self::clean_css($css) . '</style>';
+    }
+
+    /** The <style> elements of $html, each exactly as written. */
+    public static function style_elements(string $html): array {
+        return preg_match_all(self::STYLE_ELEMENT, $html, $m) ? $m[0] : [];
+    }
+
+    /**
+     * Runs $write with the <style> blocks of $stored (the post it writes, as
+     * the database holds it now) allowed through unchanged, in WPMaven from
+     * WordPress.org: an edit that keeps a page's own CSS goes on, one that
+     * adds or changes CSS is refused (take_styles). Answers what $write
+     * answers.
+     *
+     * @param string|string[] $stored The stored HTML (one field or several).
+     */
+    public static function keeping_styles_of($stored, callable $write) {
+        $before = self::$kept_styles;
+        foreach ((array) $stored as $html) {
+            if (is_string($html) && $html !== '') {
+                self::$kept_styles = array_merge(self::$kept_styles, self::style_elements($html));
+            }
+        }
+        try {
+            return $write();
+        } finally {
+            self::$kept_styles = $before;
+        }
     }
 
     // ── <iframe> ───────────────────────────────────────────────────────────

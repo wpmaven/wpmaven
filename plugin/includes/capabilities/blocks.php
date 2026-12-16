@@ -870,15 +870,19 @@ final class WebMaven_Cap_Blocks {
                 throw self::error('VALIDATION', 'This page is built with ' . ($builder === 'elementor' ? 'Elementor' : 'Divi') . ': WPMaven changes its words and pictures only, never its sections.');
             }
         }
-        if (array_key_exists('restore', $params)) {
-            // An undo: the markup the site held before, written back. It
-            // comes from the call like any new markup, so it is cleaned the
-            // same way: styles kept, never a script.
-            if (!is_string($params['restore'])) {
-                throw self::error('VALIDATION', 'restore is the markup to write back.');
+        // A <style> block the target already holds goes through unchanged;
+        // in WPMaven from WordPress.org any other one refuses the write
+        // (WebMaven_Content_Gate::take_styles).
+        $new = WebMaven_Content_Gate::keeping_styles_of((string) $t['raw'], function () use ($params, $t) {
+            if (array_key_exists('restore', $params)) {
+                // An undo: the markup the site held before, written back. It
+                // comes from the call like any new markup, so it is cleaned
+                // the same way: never a script.
+                if (!is_string($params['restore'])) {
+                    throw self::error('VALIDATION', 'restore is the markup to write back.');
+                }
+                return self::clean($params['restore']);
             }
-            $new = self::clean($params['restore']);
-        } else {
             $replace = $params['replace'] ?? [];
             $insert = $params['insert'] ?? [];
             if (!is_array($replace) || !is_array($insert) || (!$replace && !$insert)) {
@@ -892,8 +896,8 @@ final class WebMaven_Cap_Blocks {
                     $insert[$i]['markup'] = self::clean($ins['markup']);
                 }
             }
-            $new = WebMaven_Block_Tree::splice($t['markup'], $replace, $insert);
-        }
+            return WebMaven_Block_Tree::splice($t['markup'], $replace, $insert);
+        });
         if (strlen($new) > self::MAX_MARKUP_BYTES) {
             throw self::error('VALIDATION', 'The new content is larger than 3 MB.');
         }

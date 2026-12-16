@@ -44,6 +44,7 @@ if (!defined('ABSPATH')) {
 
 require_once __DIR__ . '/class-webmaven-hosting.php';
 require_once __DIR__ . '/class-webmaven-edition.php';
+require_once __DIR__ . '/class-webmaven-app-passwords.php';
 
 class WebMaven_Link_Guard {
 
@@ -96,9 +97,7 @@ class WebMaven_Link_Guard {
      * keeps the dashboard's connect.
      */
     public static function signed_in_remotely(): bool {
-        return !WebMaven_Edition::is_full()
-            && function_exists('rest_get_authenticated_app_password')
-            && rest_get_authenticated_app_password() !== null;
+        return WebMaven_App_Passwords::signed_in_with_one();
     }
 
     public static function handle_start() {

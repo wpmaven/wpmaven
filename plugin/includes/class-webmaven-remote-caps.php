@@ -10,7 +10,10 @@
  * unfiltered HTML, installing, activating, updating, deleting or editing
  * plugins and themes, updating WordPress or its translations, editing files,
  * every user capability, files of any type, import and export, and a
- * network's administration. map_meta_cap answers do_not_allow, which also
+ * network's administration. In WPMaven from WordPress.org, the store's
+ * settings too (manage_woocommerce, DROP_WPORG): there a change of them
+ * answers REQUIRES_AGENT (check_store_settings), and the owner or WPMaven
+ * Agent makes it. map_meta_cap answers do_not_allow, which also
  * holds for a network's super administrators, and user_has_cap drops the
  * primitive capabilities. The limit goes on before the account is set
  * (wp_set_current_user), since WordPress reads the account's capabilities as
@@ -21,6 +24,9 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+
+require_once __DIR__ . '/class-webmaven-edition.php';
+require_once __DIR__ . '/class-webmaven-requires-agent.php';
 
 final class WebMaven_Remote_Caps {
 
@@ -33,8 +39,8 @@ final class WebMaven_Remote_Caps {
         // WordPress itself, its translations and its files.
         'update_core', 'update_languages', 'install_languages', 'update_php', 'update_https', 'edit_files',
         // The site's settings and unfiltered HTML (scripts in content). The
-        // store's own settings (manage_woocommerce) stay the account's, as a
-        // WooCommerce Shop Manager's.
+        // store's own settings (manage_woocommerce) stay the account's in the
+        // single plugin, as a WooCommerce Shop Manager's (DROP_WPORG).
         'manage_options', 'unfiltered_html',
         // Every user capability.
         'list_users', 'create_users', 'add_users', 'edit_users', 'delete_users', 'promote_users', 'remove_users',
@@ -44,6 +50,9 @@ final class WebMaven_Remote_Caps {
         // A network of sites.
         'create_sites', 'delete_sites', 'delete_site', 'upgrade_network', 'setup_network',
     ];
+
+    /** Capabilities a call never has in WPMaven from WordPress.org: the store's settings. */
+    const DROP_WPORG = ['manage_woocommerce'];
 
     /** Families of capabilities a call never has. */
     const DROP_PREFIXES = ['install_', 'update_', 'manage_network'];
@@ -67,6 +76,9 @@ final class WebMaven_Remote_Caps {
             return false;
         }
         if (in_array($cap, self::DROP, true)) {
+            return true;
+        }
+        if (in_array($cap, self::DROP_WPORG, true) && !WebMaven_Edition::is_full()) {
             return true;
         }
         foreach (self::DROP_PREFIXES as $prefix) {
@@ -120,6 +132,30 @@ final class WebMaven_Remote_Caps {
             return;
         }
         throw new Exception(self::NOT_ALLOWED . ': WPMaven\'s account may not ' . $what . ' on this site (WordPress asks for the ' . $cap . ' capability, which its role does not have).'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+    }
+
+    /**
+     * What a change of the store's settings answers in WPMaven from
+     * WordPress.org, where WPMaven's account never holds them.
+     */
+    const STORE_SETTINGS_REFUSAL = 'Changing the store\'s settings needs WPMaven Agent: WPMaven from WordPress.org runs the store\'s products, orders and coupons and never changes its settings. The owner can change them under WooCommerce > Settings, or install WPMaven Agent from their WPMaven dashboard.';
+
+    /**
+     * A change of the store's settings: what WooCommerce's settings screens
+     * ask (manage_woocommerce). Returns when the current user may. Otherwise
+     * WPMaven from WordPress.org throws REQUIRES_AGENT (its account never
+     * holds them; on WPMaven Agent's route the same handler runs with the
+     * administrator's capabilities), and the single plugin throws
+     * NOT_ALLOWED (check()).
+     */
+    public static function check_store_settings(string $what): void {
+        if (!function_exists('current_user_can') || current_user_can('manage_woocommerce')) {
+            return;
+        }
+        if (!WebMaven_Edition::is_full()) {
+            throw new WebMaven_Requires_Agent(self::STORE_SETTINGS_REFUSAL); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
+        }
+        self::check('manage_woocommerce', $what);
     }
 
     /**

@@ -172,13 +172,20 @@ final class WebMaven_Option_Allowlist {
             throw new WebMaven_Requires_Agent(self::refusal($name)); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the error text of a JSON answer to the API, never printed in a page
         }
         if (class_exists('WebMaven_Remote_Caps')) {
-            WebMaven_Remote_Caps::check(self::capability($name), 'change the setting "' . (is_scalar($name) ? (string) $name : '') . '"');
+            $what = 'change the setting "' . (is_scalar($name) ? (string) $name : '') . '"';
+            if (self::capability($name) === 'manage_woocommerce') {
+                // The store's settings: REQUIRES_AGENT in WPMaven from WordPress.org.
+                WebMaven_Remote_Caps::check_store_settings($what);
+            } else {
+                WebMaven_Remote_Caps::check(self::capability($name), $what);
+            }
         }
     }
 
     /**
      * The capability a change of $name asks: manage_woocommerce for the
-     * store's settings (WooCommerce's settings screens, a Shop Manager's),
+     * store's settings (WooCommerce's settings screens, a Shop Manager's;
+     * never WPMaven's account's in WPMaven from WordPress.org),
      * edit_theme_options for WordPress's settings on the list (CORE) and for
      * WPMaven's own content options (the business details the theme shows).
      */

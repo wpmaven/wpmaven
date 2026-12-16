@@ -6,9 +6,11 @@
  * arrive at the API wrapped in response.data.data.
  *
  *   payments_configure  {enabled, publishable_key, account_id}
- *     -> {configured: true, enabled}, or, turning payments on or naming
- *        another account, {status: 'pending_owner', account_last4}: the
- *        account waits for the owner's "Use this account" in wp-admin
+ *     -> {configured: true, enabled}, or, turning payments on, naming
+ *        another account, or a new publishable key where WPMaven's account
+ *        does not hold the store's settings (WPMaven from WordPress.org),
+ *        {status: 'pending_owner', account_last4}: the account waits for
+ *        the owner's "Use this account" in wp-admin
  *   store_order_read    {order_id}
  *     -> {id, number, order_key, status, currency, total, subtotal,
  *         shipping_total, tax_total, discount_total, payment_method,
@@ -46,9 +48,18 @@ final class WebMaven_Cap_Payments {
 
     // ── payments_configure ──────────────────────────────────────────────────
 
+    /**
+     * Where card payments go is the owner's: a new account, or payments
+     * turned on, is a proposal the owner confirms in wp-admin. Two answers
+     * apply at once. Off: card payments through WPMaven stop (the API turns
+     * them off when Stripe pauses the account or it is unlinked), which
+     * never sends a payment anywhere else. The same account again: with the
+     * store's settings (manage_woocommerce, the single plugin's account) the
+     * platform's new publishable key is written; without them (WPMaven from
+     * WordPress.org's account) an unchanged key is only confirmed, and a new
+     * one is a proposal too.
+     */
     public static function configure($params = [], $step_id = null) {
-        // The store's payment settings: what WooCommerce's own payments screen asks.
-        WebMaven_Remote_Caps::check('manage_woocommerce', 'change where card payments go');
         if (!array_key_exists('enabled', $params) || !is_bool($params['enabled'])) {
             throw new Exception('payments_configure needs enabled (true or false).');
         }
@@ -84,9 +95,14 @@ final class WebMaven_Cap_Payments {
         }
         if ($was_on && $previous === $account) {
             // The account card payments already go to: only the platform's key is written.
-            update_option(WebMaven_Payments::OPTION_PUBLISHABLE_KEY, $key);
-            WebMaven_Payments::clear_proposal();
-            return ['configured' => true, 'enabled' => WebMaven_Payments::enabled()];
+            $same_key = (string) get_option(WebMaven_Payments::OPTION_PUBLISHABLE_KEY, '') === $key;
+            if ($same_key || !function_exists('current_user_can') || current_user_can('manage_woocommerce')) {
+                if (!$same_key) {
+                    update_option(WebMaven_Payments::OPTION_PUBLISHABLE_KEY, $key);
+                }
+                WebMaven_Payments::clear_proposal();
+                return ['configured' => true, 'enabled' => WebMaven_Payments::enabled()];
+            }
         }
         // Turning payments on, or another account: a proposal the owner
         // confirms in wp-admin ("Use this account"); nothing changes until then.

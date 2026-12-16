@@ -870,10 +870,16 @@ final class WebMaven_Cap_Store_Settings {
     /**
      * A refusal when WPMaven's account may not change the store's settings:
      * WooCommerce's settings screens ask manage_woocommerce. null when it may.
+     * WPMaven from WordPress.org's account never may: there it throws
+     * REQUIRES_AGENT (WebMaven_Remote_Caps::check_store_settings), and the
+     * owner or WPMaven Agent makes the change.
      */
     private static function not_allowed(string $what) {
         if (!function_exists('current_user_can') || current_user_can('manage_woocommerce')) {
             return null;
+        }
+        if (!WebMaven_Edition::is_full()) {
+            WebMaven_Remote_Caps::check_store_settings($what);
         }
         return self::fail('Nothing was changed: WPMaven\'s account may not ' . $what . ' on this site (WooCommerce asks for the manage_woocommerce capability, which its role does not have).', WebMaven_Remote_Caps::NOT_ALLOWED);
     }

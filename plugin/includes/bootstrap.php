@@ -137,6 +137,9 @@ require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-wizard.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-site-profile.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-conversation-routes.php';
 require_once WEBMAVEN_WP_DIR . 'includes/class-realtime.php';
+// No route of WPMaven from WordPress.org answers a request signed in with an
+// application password (WebMaven_App_Passwords).
+require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-app-passwords.php';
 // Who may hand this site its credentials (1.2.14): before the two route
 // classes that receive them.
 require_once WEBMAVEN_WP_DIR . 'includes/class-webmaven-link-guard.php';
@@ -259,6 +262,7 @@ class WebMavenWordPress {
         $analytics->init();
 
         add_action('rest_api_init', [$this, 'register_rest_routes']);
+        WebMaven_App_Passwords::init();
 
         // The brand on WP-admin screens (1.2.31). See the class header.
         WebMaven_Brand::init();

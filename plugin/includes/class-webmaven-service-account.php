@@ -8,22 +8,24 @@
  * password nobody keeps) with the role "WPMaven (remote work)"
  * (wpmaven_remote). The role holds an explicit list, nothing inherited from
  * another role: content (posts and pages), media, categories, comments,
- * menus and the theme's options, and the store: the account can do what a
- * WooCommerce Shop Manager can do with the store (its products, orders,
- * coupons and settings, manage_woocommerce). It never holds the site's
- * settings (manage_options), unfiltered HTML, users, plugins, themes, files,
- * updates, import or export.
+ * menus and the theme's options, and the store's products, orders, coupons
+ * and their categories. In the single plugin it also holds the store's
+ * settings, as a WooCommerce Shop Manager does (manage_woocommerce); WPMaven
+ * from WordPress.org leaves them to the owner and to WPMaven Agent (caps()).
+ * It never holds the site's settings (manage_options), unfiltered HTML,
+ * users, plugins, themes, files, updates, import or export.
  *
  * It cannot sign in: a password, an application password, a password reset
  * or a session are all refused for it. Calls from the service set it as the
  * current user themselves, after their signature is checked.
  *
  * Only an administrator of this site creates it, by their own action in
- * wp-admin: Sign in or Create account (the link start, which the
- * dashboard's connect flow also asks with the application password the
- * administrator approved), the code exchange of a sign-in, and "Allow
- * WPMaven's account" when it is missing. A call from the service never
- * creates it. That administrator is the owner: new content the calls write
+ * wp-admin: Sign in or Create account (the link start), the code exchange of
+ * a sign-in, and "Allow WPMaven's account" when it is missing. In the single
+ * plugin the dashboard's connect flow also asks the link start with the
+ * application password the administrator approved; WPMaven from
+ * WordPress.org refuses any request signed in with an application password
+ * (WebMaven_App_Passwords). A call from the service never creates it. That administrator is the owner: new content the calls write
  * is theirs (authorship, below).
  *
  * Deleting the account under Users is the owner's off switch: every call is
@@ -34,6 +36,8 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+
+require_once __DIR__ . '/class-webmaven-edition.php';
 
 final class WebMaven_Service_Account {
 
@@ -51,7 +55,7 @@ final class WebMaven_Service_Account {
     const LOGIN = 'wpmaven';
     const DISPLAY_NAME = 'WPMaven';
 
-    /** What the role holds, exactly. */
+    /** What the role holds in the single plugin, exactly (caps(): this build's). */
     const CAPS = [
         'read',
         // Posts.
@@ -62,7 +66,8 @@ final class WebMaven_Service_Account {
         'delete_pages', 'delete_others_pages', 'delete_published_pages', 'delete_private_pages', 'read_private_pages',
         // Categories, comments, media, menus and the theme's options.
         'manage_categories', 'moderate_comments', 'upload_files', 'edit_theme_options',
-        // The store, as a WooCommerce Shop Manager runs it: its settings, products, orders and coupons.
+        // The store, as a WooCommerce Shop Manager runs it: its settings (the
+        // single plugin only, STORE_SETTINGS_CAPS), products, orders and coupons.
         'manage_woocommerce',
         'edit_products', 'edit_others_products', 'edit_published_products', 'edit_private_products', 'publish_products',
         'read_private_products', 'delete_products', 'delete_others_products', 'delete_published_products', 'delete_private_products',
@@ -154,10 +159,16 @@ final class WebMaven_Service_Account {
 
     /**
      * Whether this request may create the account: an administrator of this
-     * site signed in on it, and no call from the service running.
+     * site signed in on it, no call from the service running, and, in
+     * WPMaven from WordPress.org, not signed in with an application password
+     * (WebMaven_App_Passwords also refuses those before any route of the
+     * plugin runs).
      */
     public static function can_create(): bool {
         if (self::in_call()) {
+            return false;
+        }
+        if (class_exists('WebMaven_App_Passwords') && WebMaven_App_Passwords::signed_in_with_one()) {
             return false;
         }
         if (!function_exists('is_user_logged_in') || !is_user_logged_in() || !current_user_can('manage_options')) {
@@ -226,9 +237,25 @@ final class WebMaven_Service_Account {
 
     // ── The role ───────────────────────────────────────────────────────────
 
+    /**
+     * The store's settings (WooCommerce's settings screens: its address,
+     * emails, taxes, shipping, currency and payments). Held in the single
+     * plugin only: WPMaven from WordPress.org's account never holds them, and
+     * the owner or WPMaven Agent changes them (WebMaven_Remote_Caps).
+     */
+    const STORE_SETTINGS_CAPS = ['manage_woocommerce'];
+
+    /** What the role holds in this build: CAPS, without STORE_SETTINGS_CAPS in WPMaven from WordPress.org. */
+    public static function caps(): array {
+        if (WebMaven_Edition::is_full()) {
+            return self::CAPS;
+        }
+        return array_values(array_diff(self::CAPS, self::STORE_SETTINGS_CAPS));
+    }
+
     /** The role's capabilities as WordPress stores them. */
     public static function role_caps(): array {
-        return array_fill_keys(self::CAPS, true);
+        return array_fill_keys(self::caps(), true);
     }
 
     /** Whether the stored role is exactly the plugin's. */
@@ -238,13 +265,13 @@ final class WebMaven_Service_Account {
             return false;
         }
         $have = array_keys(array_filter((array) $role->capabilities));
-        $want = self::CAPS;
+        $want = self::caps();
         sort($have);
         sort($want);
         return $have === $want && count((array) $role->capabilities) === count($want);
     }
 
-    /** Writes the role with exactly CAPS, when it differs. */
+    /** Writes the role with exactly caps(), when it differs. */
     public static function write_role(): void {
         if (self::role_is_current()) {
             return;

@@ -2442,10 +2442,14 @@ class WebMaven_Webhook_Actions {
             $id = $field['id'];
             $out['id'] = (is_int($id) || (is_string($id) && preg_match('/^\d{1,4}$/', $id))) ? (int) $id : null;
         }
-        foreach (['label', 'placeholder', 'description', 'css'] as $key) {
+        foreach (['label', 'placeholder', 'description'] as $key) {
             if (isset($field[$key]) && is_scalar($field[$key])) {
                 $out[$key] = sanitize_text_field((string) $field[$key]);
             }
+        }
+        // WPForms' "CSS classes" option: class names only, never CSS code.
+        if (isset($field['css']) && is_scalar($field['css'])) {
+            $out['css'] = implode(' ', array_filter(array_map('sanitize_html_class', preg_split('/\s+/', (string) $field['css']))));
         }
         if (isset($field['type']) && is_scalar($field['type'])) {
             $out['type'] = sanitize_key((string) $field['type']);

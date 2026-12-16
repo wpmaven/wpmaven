@@ -1093,7 +1093,12 @@ class WebMaven_WordPress_Commands {
      */
     public function rewrite_fullhtml_page($post_id, $content, $title = null, $keep = null) {
         $post_id = (int) $post_id;
-        list($clean) = $this->sanitize_page_content($content);
+        // The page's own <style> blocks go through unchanged; in WPMaven from
+        // WordPress.org any other one refuses the write (WebMaven_Content_Gate::take_styles).
+        $stored = $post_id > 0 ? get_post($post_id) : null;
+        list($clean) = WebMaven_Content_Gate::keeping_styles_of($stored ? (string) $stored->post_content : '', function () use ($content) {
+            return $this->sanitize_page_content($content);
+        });
         if (is_callable($keep)) {
             $clean = (string) $keep($clean);
         }
@@ -1138,7 +1143,15 @@ class WebMaven_WordPress_Commands {
         $post_data = ['ID' => $id];
 
         if (isset($args['title'])) $post_data['post_title'] = sanitize_text_field($args['title']);
-        if (isset($args['content'])) $post_data['post_content'] = $this->sanitize_llm_content(is_scalar($args['content']) ? (string) $args['content'] : '');
+        if (isset($args['content'])) {
+            // A <style> block the post already holds goes through unchanged;
+            // in WPMaven from WordPress.org any other one refuses the write
+            // (WebMaven_Content_Gate::take_styles).
+            $content = is_scalar($args['content']) ? (string) $args['content'] : '';
+            $post_data['post_content'] = WebMaven_Content_Gate::keeping_styles_of((string) ($post->post_content ?? ''), function () use ($content) {
+                return $this->sanitize_llm_content($content);
+            });
+        }
         if (isset($args['status'])) {
             $post_data['post_status'] = self::remote_post_status($args['status'], self::WRITE_STATUSES);
             if ($post_data['post_status'] !== $post->post_status) {

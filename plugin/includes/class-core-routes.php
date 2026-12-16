@@ -65,11 +65,19 @@ class WebMaven_Core_Routes {
             // Anonymous liveness ping. It never returns a version (the
             // plugin's, PHP's or WordPress's): those would tell anyone which
             // known flaws to try. Nothing of WPMaven's reads one here.
+            // WPMaven from WordPress.org also says it is connected from the
+            // site's own admin (connect: wp-admin), so WPMaven's dashboard
+            // sends its owner there and never asks the site for an
+            // application password (WebMaven_App_Passwords).
             'callback' => function() {
-                return new \WP_REST_Response([
+                $answer = [
                     'ok' => true,
                     'timestamp' => gmdate('c'),
-                ]);
+                ];
+                if (!WebMaven_Edition::is_full()) {
+                    $answer['connect'] = 'wp-admin';
+                }
+                return new \WP_REST_Response($answer);
             },
         ]);
 
