@@ -1,6 +1,6 @@
 {
   "name": "wpmaven-admin-app",
-  "version": "1.13.7",
+  "version": "1.13.9",
   "private": true,
   "description": "The AI Business Creator and Manager for WordPress. Describe your business in a sentence, and WPMaven creates it, runs it and grows it.",
   "keywords": [

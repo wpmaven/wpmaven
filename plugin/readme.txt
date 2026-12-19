@@ -4,38 +4,66 @@ Tags: ai, woocommerce, seo, website builder, assistant
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.13.7
+Stable tag: 1.13.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-An AI team for your WordPress site: your store, content, search visibility and messages in one place, and a new site built for you if you want one.
+The first business creator and manager for WordPress: it creates your business from a prompt, then runs it and grows it. You manage it on WhatsApp.
 
 == Description ==
 
-WPMaven brings an AI team into WordPress. It works on the site you already have, and it can also build a new site for your business.
+**The first business creator and manager for WordPress.** WPMaven creates your business from a prompt then runs it and grows it on autopilot. You manage it on WhatsApp.
+
+https://youtu.be/bYNgtTl3I_E
+
+= Type one sentence. Get a real business. =
+
+Describe your business in one sentence, in your own language. WPMaven designs the brand and the site, writes every page, and sets up the products, the payments and the bookings. You see the preview before you decide anything. Building and previewing are free; you choose a paid plan on wpmaven.ai when you publish. Your business lives on this WordPress or is hosted by WPMaven (see "Where does a new business live?" below).
+
+= Then your AI team runs it and grows it, every week =
+
+Your AI team works on your business every week:
+
+* **Marketing that gets done.** Social posts, UGC videos that sell your products, search articles and email campaigns, ready for you to approve.
+* **The day to day, handled.** Orders, restocks and a report of your week in plain words.
+* **You decide on WhatsApp.** Your weekly report and every decision that needs you reach you on WhatsApp. You say yes, your team does the work.
+* **Ask for anything in plain words.** "Add a spring collection." "Rewrite my home page." "How many orders this week?"
+
+= Already have a WordPress site? Put the team to work on it =
+
+Choose "Manage my current site" and connect a free WPMaven account. WPMaven reads your site and checks what can be better. Your team fixes what this plugin can fix and shows you how to fix the rest, step by step.
+
+* **Be found by search engines and AI assistants.** Search descriptions, structured data (schema.org) for your business, products and posts, an `llms.txt` file and an AI-friendly `robots.txt`, so AI assistants read your site well. The visits from ChatGPT, Claude, Perplexity and others are counted on your site, with an "AI ready" checklist.
+* **One place for your business.** Overview, store, orders, blog, media, messages, reports and income.
+* **Every lead in one inbox.** Messages sent through WPForms, Contact Form 7 or Gravity Forms, in an inbox you can answer from.
+* **Get paid.** WPMaven Payments for WooCommerce takes cards and wallets.
+* **A site in good health.** Database clean-up, applied only when you say yes, and health and security reports.
+
+= Products that real manufacturers print and ship =
+
+WPMaven can add printed products to your business. When a customer buys one, WPMaven's printing partner prints it and ships it to them. You hold no stock.
+
+= You stay the owner =
+
+* **Nothing changes without your yes.** Your team shows you each change, and WPMaven's service holds it until you say yes before it sends it to your site. Most changes can be undone (see "What can be undone?" below).
+* **Your sales are yours.** WPMaven takes 0% commission.
+* **No administrator access.** WPMaven works through its own limited account, which cannot sign in. Remove it under Users and WPMaven's changes stop.
+
+= Built by a team that has done this before =
+
+* 104,000+ people have used our AI.
+* Supported by Adobe, and featured at Adobe MAX 2022 and 2023.
+* Businesses in 43 languages, selling in 17 currencies.
+* See one: [Mercer & Co](https://mercer-co.wpmaven.site) was created live on stage with WPMaven.
 
 = Works right away, without an account =
 
 * Search and sharing tags (description, social previews) on sites without an SEO plugin.
 * Every message sent through WPForms, Contact Form 7 or Gravity Forms kept on your site, in its own database table.
 
-= With a free WPMaven account =
-
-* "Manage my current site": WPMaven reads your site and fills in your business details, introduces the AI team that works on it, and checks what can be better. Your team fixes what this plugin can fix (search descriptions, the summary AI assistants read, your business details for search engines) and shows you how to fix the rest, step by step.
-* Once your site is connected: an `llms.txt` file and an AI-friendly `robots.txt`, so AI assistants read your site well; structured data (schema.org) for your business, products and posts, unless an SEO plugin already prints it; and the visits from AI assistants (ChatGPT, Claude, Perplexity and others) counted on your site.
-* One place for your business: overview, store, orders, blog, media, messages, reports and income.
-* Your form messages in an inbox you can answer from, and the AI assistants' visits with an "AI ready" checklist.
-* A chat with your AI team: ask about your orders and customers, change texts and pictures, write posts, update products. Your team shows you each change, and WPMaven's service holds it until you say yes before it sends it to your site; most changes can be undone (see "What can be undone?" below).
-* WPMaven Payments for WooCommerce (card and wallets).
-* Database clean-up, applied only when you say yes, and health and security reports that show you what to do, step by step.
-
-Inside WordPress, the Store (with WooCommerce), Blog, Media and Messages screens show on every connected site and work on your site's own data: orders, form messages, uploading files and editing their details need nothing more. Adding or changing a product or a post from them, and describing or replacing pictures with AI, go through your WPMaven account, which keeps each change so you can undo it, and need a plan. The chat, Reports and Income run on WPMaven's service: they appear once WPMaven turns them on for your site, and until then each one opens the same page on your WPMaven dashboard.
+= Free and paid =
 
 The free account includes a small monthly allowance of AI work. Paid plans on wpmaven.ai add more: see https://wpmaven.ai/pricing. Without a plan, everything this plugin does on its own works: the files and data for search engines and AI assistants, your form messages, and in the screens your orders, posts, files and messages. What needs a plan is said where it applies: changes made through your WPMaven account, and your AI team's work past the free allowance.
-
-= Build a new site =
-
-Choose "Build my business with WPMaven" to describe your business on wpmaven.ai. First you choose where it will live: on this WordPress, which also needs WPMaven Agent (a separate plugin from wpmaven.ai that you install yourself, see "What is WPMaven Agent?"), or hosted by WPMaven. WPMaven designs the site and shows you a preview. Building and previewing are free; you choose a paid plan on wpmaven.ai when you publish it.
 
 = Your data =
 
@@ -106,7 +134,38 @@ Two libraries also ship in their own published, minified form: DOMPurify 3.4.18 
 
 The compiled app bundles these libraries, whose licence notices are kept beside it in assets/*.LICENSE.txt: DOMPurify 3.4.18 (Apache 2.0 or MPL 2.0, used here under MPL 2.0), decimal.js-light 2.5.1 (https://github.com/MikeMcl/decimal.js-light, MIT), regenerator-runtime from Babel (https://github.com/babel/babel, MIT), use-sync-external-store from React (https://github.com/facebook/react, MIT) and lucide-react 1.76.0 (https://github.com/lucide-icons/lucide, ISC).
 
+== Installation ==
+
+1. In your WordPress admin, open Plugins, then Add New, search for "WPMaven", install it and activate it.
+2. Open WPMaven in your WordPress menu.
+3. Choose how to start: "Build my business with WPMaven" to create a new business from one sentence, or "Manage my current site" to put your AI team to work on the site you have.
+4. Connect a free WPMaven account when WPMaven asks (WPMaven, then Sign In), and answer its questions about your data.
+
 == Frequently Asked Questions ==
+
+= What does WPMaven do? =
+
+It creates your business from one sentence, then an AI team runs it and grows it every week: the site, the products, the marketing and the reports. You approve on WhatsApp. On a site you already have, the same team works on what is there.
+
+= Is it free? =
+
+Installing the plugin, building a business and previewing it are free, and the free account includes a small monthly allowance of AI work. Paid plans add more: https://wpmaven.ai/pricing
+
+= Does it work on the site I already have? =
+
+Yes. Choose "Manage my current site": WPMaven reads your site as it is and works on what is there.
+
+= In which languages does WPMaven build? =
+
+In 43 languages, and your business can sell in 17 currencies.
+
+= Where does a new business live? =
+
+Choose "Build my business with WPMaven" to describe your business on wpmaven.ai. First you choose where it will live: on this WordPress, which also needs WPMaven Agent (a separate plugin from wpmaven.ai that you install yourself, see "What is WPMaven Agent?"), or hosted by WPMaven. WPMaven designs the site and shows you a preview. Building and previewing are free; you choose a paid plan on wpmaven.ai when you publish it.
+
+= What works inside WordPress, and what runs on WPMaven's service? =
+
+Inside WordPress, the Store (with WooCommerce), Blog, Media and Messages screens show on every connected site and work on your site's own data: orders, form messages, uploading files and editing their details need nothing more. Adding or changing a product or a post from them, and describing or replacing pictures with AI, go through your WPMaven account, which keeps each change so you can undo it, and need a plan. The chat, Reports and Income run on WPMaven's service: they appear once WPMaven turns them on for your site, and until then each one opens the same page on your WPMaven dashboard.
 
 = Do I need an account? =
 
@@ -158,15 +217,26 @@ WPMaven Agent is a separate plugin from wpmaven.ai for hosted and paid sites. It
 
 == Screenshots ==
 
-1. Ask your AI team in plain words. Every change is shown first and waits for your approval.
-2. Manage my current site: what can be better, what your team fixes, and what it shows you how to fix.
-3. Your store and its orders.
-4. Messages from your forms, in an inbox you can answer from.
-5. Your AI team and its plan.
-6. A site WPMaven designed and published on WordPress.
-7. Two ways to start: build a new business, or manage the site you have.
+1. Create, run and grow your business with AI. Describe it in one sentence: your AI team builds it, runs it and grows it every week.
+2. Your AI team works. You say yes, on your dashboard or with one WhatsApp message.
+3. Any business, and the UGC video ads that sell it.
+4. Any business, one sentence each: 16 real examples built by WPMaven.
+5. Video ads made for you: UGC videos for TikTok, Reels and Shorts, ready to post.
+6. Ask your AI team in plain words. Every change is shown first and waits for your yes.
+7. Manage my current site: what can be better, what your team fixes for you, and what it shows you how to fix.
+8. Your store and its orders, in one place.
+9. Every message from your forms, in an inbox you can answer from.
+10. Meet your AI team, and its plan for your business.
+11. A business WPMaven designed and published on WordPress.
+12. Two ways to start: build a new business from one sentence, or manage the site you have.
 
 == Changelog ==
+
+= 1.13.9 =
+* The plugin's page: the description fits the directory's length limit. The plugin's code is unchanged.
+
+= 1.13.8 =
+* The plugin's page says more clearly what WPMaven does, with new pictures, a new banner and an Installation section. The plugin's code is unchanged.
 
 = 1.13.7 =
 * No request signed in with an application password reaches WPMaven: every one of its routes refuses it, and WPMaven's dashboard no longer asks for one. Connect from your WordPress admin (WPMaven, then Sign In).
