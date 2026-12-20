@@ -4,7 +4,7 @@ Tags: ai, woocommerce, seo, website builder, assistant
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.13.9
+Stable tag: 1.13.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -140,12 +140,29 @@ The compiled app bundles these libraries, whose licence notices are kept beside 
 2. Open WPMaven in your WordPress menu.
 3. Choose how to start: "Build my business with WPMaven" to create a new business from one sentence, or "Manage my current site" to put your AI team to work on the site you have.
 4. Connect a free WPMaven account when WPMaven asks (WPMaven, then Sign In), and answer its questions about your data.
+5. Look at what your team proposes, and say yes to the first change. That is your first result.
+
+Watch the whole path, from installing WPMaven to a real business on the hosting you already have:
+
+https://youtu.be/Ui_-HYqK43c
 
 == Frequently Asked Questions ==
 
 = What does WPMaven do? =
 
 It creates your business from one sentence, then an AI team runs it and grows it every week: the site, the products, the marketing and the reports. You approve on WhatsApp. On a site you already have, the same team works on what is there.
+
+= How is WPMaven different from an AI writing plugin? =
+
+An AI writing plugin gives you text, and the work is still yours. WPMaven gives you an AI team that does the work inside WordPress: it builds the pages, sets up the products, improves how search engines and AI assistants read your site, and prepares the posts, the videos and the campaigns. It reports to you every week, and you approve each change before it goes live.
+
+= How do I get my first result? =
+
+Install WPMaven, open it in your WordPress menu and choose "Build my business with WPMaven" or "Manage my current site". Describe your business in one sentence, or connect your free account on the site you have. Your team shows you what it proposes. Building and previewing are free.
+
+= I build or manage sites for clients. Can I use WPMaven for them? =
+
+Yes. Install WPMaven on a client's WordPress and connect an account for that business: each business has its own AI team, its own approvals and its own weekly report. If you run many client businesses, the White label plan gives you one dashboard under your own brand, with every client business hosted by WPMaven: https://wpmaven.ai/pricing-agencies.html. Hosting companies can offer WPMaven to their own customers: https://wpmaven.ai/partners.html.
 
 = Is it free? =
 
@@ -231,6 +248,9 @@ WPMaven Agent is a separate plugin from wpmaven.ai for hosted and paid sites. It
 12. Two ways to start: build a new business from one sentence, or manage the site you have.
 
 == Changelog ==
+
+= 1.13.10 =
+* The plugin's page: a video of the whole path from installing to a first result, and three new answers (how WPMaven differs from an AI writing plugin, your first result, client sites). The plugin's code is unchanged.
 
 = 1.13.9 =
 * The plugin's page: the description fits the directory's length limit. The plugin's code is unchanged.
