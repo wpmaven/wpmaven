@@ -4,7 +4,7 @@ Tags: ai, woocommerce, seo, website builder, assistant
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.13.10
+Stable tag: 1.13.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -18,11 +18,11 @@ https://youtu.be/bYNgtTl3I_E
 
 = Type one sentence. Get a real business. =
 
-Describe your business in one sentence, in your own language. WPMaven designs the brand and the site, writes every page, and sets up the products, the payments and the bookings. You see the preview before you decide anything. Building and previewing are free; you choose a paid plan on wpmaven.ai when you publish. Your business lives on this WordPress or is hosted by WPMaven (see "Where does a new business live?" below).
+Describe your business in one sentence, in your own language. WPMaven designs the brand and the site, writes every page, and sets up the products, the payments and the bookings. Any business fits: a side hustle, dropshipping, print on demand, a solopreneur's services. You see the preview before you decide anything. Building and previewing are free; you choose a paid plan on wpmaven.ai when you publish. Your business lives on this WordPress or is hosted by WPMaven (see "Where does a new business live?" below).
 
 = Then your AI team runs it and grows it, every week =
 
-Your AI team works on your business every week:
+Your team of AI employees works on your business every week:
 
 * **Marketing that gets done.** Social posts, UGC videos that sell your products, search articles and email campaigns, ready for you to approve.
 * **The day to day, handled.** Orders, restocks and a report of your week in plain words.
@@ -248,6 +248,9 @@ WPMaven Agent is a separate plugin from wpmaven.ai for hosted and paid sites. It
 12. Two ways to start: build a new business from one sentence, or manage the site you have.
 
 == Changelog ==
+
+= 1.13.11 =
+* The plugin's page names more of the businesses you can create: a side hustle, dropshipping, print on demand and services. The plugin's code is unchanged.
 
 = 1.13.10 =
 * The plugin's page: a video of the whole path from installing to a first result, and three new answers (how WPMaven differs from an AI writing plugin, your first result, client sites). The plugin's code is unchanged.
